@@ -40,7 +40,7 @@ data in commits. Details: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Requirements
 
 - PHP ≥ 8.3 with `pdo_mysql`, `mbstring`, `json`, `fileinfo` (optional: `intl`)
-- MySQL 8.4 LTS or newer
+- MySQL 8.4 LTS or newer, or MariaDB 10.6 or newer
 - Apache with `mod_rewrite`
 
 ## Local development

@@ -15,9 +15,11 @@ final class Settings
     public static function set(string $key, mixed $value): void
     {
         $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        db()->prepare("INSERT INTO settings (setting_key, value, source, updated_at) VALUES (?, ?, 'admin', ?) AS new
-            ON DUPLICATE KEY UPDATE value = new.value, source = 'admin', updated_at = new.updated_at")
-            ->execute([$key, $json, db_now()]);
+        $now = db_now();
+        // Portable upsert (MySQL and MariaDB): no row alias, no VALUES().
+        db()->prepare("INSERT INTO settings (setting_key, value, source, updated_at) VALUES (?, ?, 'admin', ?)
+            ON DUPLICATE KEY UPDATE value = ?, source = 'admin', updated_at = ?")
+            ->execute([$key, $json, $now, $json, $now]);
         settings_all(true);
     }
 

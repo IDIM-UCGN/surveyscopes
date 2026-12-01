@@ -55,11 +55,19 @@ jobs:
           echo "GET /en/setup -> $code"; [ "$code" = 404 ] || exit 1
 
   mysql:
-    name: Migrations + seed (MySQL 8.4)
+    name: Migrations + seed (${{ matrix.db.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shared hosts often run MariaDB (www.surveyscopes.com does): test both.
+        db:
+          - { name: 'MySQL 8.4', image: 'mysql:8.4', health: 'mysqladmin ping -h 127.0.0.1 -proot' }
+          - { name: 'MariaDB 10.6', image: 'mariadb:10.6', health: 'healthcheck.sh --connect --innodb_initialized' }
+          - { name: 'MariaDB 11.4', image: 'mariadb:11.4', health: 'healthcheck.sh --connect --innodb_initialized' }
     services:
       mysql:
-        image: mysql:8.4
+        image: ${{ matrix.db.image }}
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: surveyscopes
@@ -67,7 +75,7 @@ jobs:
           MYSQL_PASSWORD: ss
         ports: ['3306:3306']
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-cmd="${{ matrix.db.health }}"
           --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v4

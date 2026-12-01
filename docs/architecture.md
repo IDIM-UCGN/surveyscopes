@@ -10,7 +10,7 @@ documented in this file.
 | Principle | Rule |
 |-----------|------|
 | Runtime | **PHP 8** (minimum 8.3, CI tests 8.3 and the latest 8.x) |
-| Database | **MySQL**, current release (8.4 LTS or newer), InnoDB, `utf8mb4` |
+| Database | **MySQL** 8.4 LTS or newer, or **MariaDB** 10.6 or newer (common on shared hosting), InnoDB, `utf8mb4`. SQL must run on both: no MySQL-only syntax such as `DROP CHECK` or `INSERT … AS alias` |
 | Dependencies | **None by default** – no Composer packages, no npm build, no framework |
 | Frontend | **Bootstrap 5**, vendored in the repository; **no CDN**, no external fonts/scripts |
 | JavaScript | Plain JS, optional enhancement only – every core function works without JS |
@@ -306,7 +306,8 @@ Optional: `intl` (localised date/number formats).
 
 - Local: `php -S localhost:8000 -t . tools/dev-router.php` (router emulating `.htaccess`).
 - CI: `php -l` and smoke tests on PHP 8.3 and latest 8.x; migrations and seed
-  sync (incl. "admin edits survive a newer seed") against a MySQL 8.4 service container.
+  sync (incl. "admin edits survive a newer seed") and all tests against MySQL 8.4,
+  MariaDB 10.6 and MariaDB 11.4 service containers.
 - `php tools/migrate.php` applies migrations from the command line.
 - `php tests/run.php` runs the unit tests (no dependencies, no database);
   `SS_TEST_DB=1 php tests/run.php` adds the database tests, which **empty the

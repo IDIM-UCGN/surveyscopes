@@ -21,6 +21,25 @@ if (PHP_VERSION_ID < 80300) {
 
 const SS_ROOT = __DIR__ . '/..';
 
+// Maintenance mode during deployments (see docs/instances.md). Checked before
+// any other file is loaded: while files are being uploaded, the others may be
+// missing or from different versions, so this answer needs nothing else.
+if (is_file(SS_ROOT . '/.maintenance') && PHP_SAPI !== 'cli') {
+    $german = str_starts_with(strtolower((string) ($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '')), 'de');
+    http_response_code(503);
+    header('Retry-After: 60');
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo '<!doctype html><html lang="' . ($german ? 'de' : 'en') . '"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">'
+        . '<title>' . ($german ? 'Wartung' : 'Maintenance') . '</title></head>'
+        . '<body style="font-family:system-ui,sans-serif;text-align:center;padding:4rem 1rem">'
+        . '<h1>' . ($german ? 'Wartung' : 'Maintenance') . '</h1><p>'
+        . ($german ? 'Diese Seite wird gerade aktualisiert und ist gleich wieder erreichbar.' : 'This site is being updated and will be back in a moment.')
+        . '</p></body></html>';
+    exit;
+}
+
 require __DIR__ . '/log.php';
 require __DIR__ . '/config.php';
 require __DIR__ . '/view.php';
@@ -69,16 +88,6 @@ set_exception_handler(static function (Throwable $e): void {
     }
 });
 
-// Maintenance mode during deployments (see docs/instances.md)
-if (is_file(SS_ROOT . '/.maintenance')) {
-    set_locale(browser_locale());
-    http_response_code(503);
-    header('Retry-After: 60');
-    header('Content-Type: text/html; charset=utf-8');
-    $GLOBALS['ss_status_page'] = 'maintenance';
-    require SS_ROOT . '/templates/status.php';
-    exit;
-}
 
 ensure_schema();
 
