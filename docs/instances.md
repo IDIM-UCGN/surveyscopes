@@ -54,6 +54,25 @@ the command is therefore trusted at operator level, like anyone with access
 to the database. Deployments never touch `data/`, so a token file that was
 not used stays there and valid for 24 hours: delete it if you no longer need it.
 
+## Sending e-mail
+
+The application sends plain-text e-mail (for example to verify an address)
+with PHP's own `mail()`, so the server needs a working mail setup (a local
+mail transfer agent, or an SMTP server in `php.ini` on Windows). Set the
+sender in `config/instance.php` or `config/local.php`:
+
+```php
+return ['mail' => ['from' => 'noreply@your-domain.example']];
+```
+
+Without a valid `mail.from` nothing is sent. Use an address on your own
+domain and set up SPF and DKIM for it, or messages may end up in spam. The
+optional `mail.envelope_from` sets the bounce address (ignored on Windows).
+
+For development, `'mail' => ['transport' => 'log']` in `config/local.php`
+writes every message as an `.eml` file to `data/mail/` instead of sending it.
+Never use it in production: the files can contain live links.
+
 ## Instance repository (reference implementation)
 
 ```
