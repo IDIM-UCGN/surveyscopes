@@ -548,3 +548,59 @@ test('password_reset_lookup rejects malformed tokens', function (): void {
     same(null, password_reset_lookup(str_repeat('g', 64)), 'not hex');
     same(null, password_reset_lookup(str_repeat('A', 64)), 'upper case');
 });
+
+/* --------------------------------------------- hosts with disabled functions */
+
+test('error_log() disabled by the host: errors still end cleanly and are logged', function (): void {
+    $log = SS_ROOT . '/data/logs/surveyscopes.log';
+    clearstatcache();
+    $before = is_file($log) ? (int) filesize($log) : 0;
+    $script = tempnam(sys_get_temp_dir(), 'ss');
+    file_put_contents($script, "<?php
+\$_SERVER['REQUEST_URI'] = '/';
+require "
+        . var_export(dirname(__DIR__) . '/src/bootstrap.php', true)
+        . ";
+throw new RuntimeException('simulated failure on a restricted host');
+");
+    $proc = proc_open([PHP_BINARY, '-d', 'disable_functions=error_log', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    $code = proc_close($proc);
+    unlink($script);
+    same(1, $code, 'exit code');
+    ok(str_contains($stderr, 'startup failed: RuntimeException'), 'the normal error line, no fatal error');
+    ok(!str_contains($stdout . $stderr, 'undefined function'), 'no "Call to undefined function error_log()"');
+    clearstatcache();
+    $content = is_file($log) ? (string) file_get_contents($log, false, null, $before) : '';
+    ok(str_contains($content, 'simulated failure on a restricted host'), 'message written to data/logs/surveyscopes.log');
+});
+
+test('no unguarded calls of functions that hosts disable', function (): void {
+    $files = array_merge(glob(SS_ROOT . '/*.php') ?: [], glob(SS_ROOT . '/admin/*.php') ?: [], glob(SS_ROOT . '/src/*.php') ?: [],
+        glob(SS_ROOT . '/src/repositories/*.php') ?: [], glob(SS_ROOT . '/templates/*.php') ?: [], glob(SS_ROOT . '/templates/admin/*.php') ?: []);
+    $bad = [];
+    foreach ($files as $file) {
+        if (basename($file) === 'log.php') {
+            continue; // app_log() itself checks function_exists('error_log')
+        }
+        $code = (string) file_get_contents($file);
+        $lines = explode("\n", $code);
+        $tokens = array_values(array_filter(token_get_all($code), static fn ($t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)));
+        foreach ($tokens as $i => $t) {
+            if (!is_array($t) || $t[0] !== T_STRING || !in_array(strtolower($t[1]), ['error_log', 'mail', 'chmod'], true)) {
+                continue;
+            }
+            $prev = $tokens[$i - 1] ?? null;
+            $next = $tokens[$i + 1] ?? null;
+            if ($next !== '(' || (is_array($prev) && in_array($prev[0], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION], true))) {
+                continue; // not a call of the global function
+            }
+            $context = implode("\n", array_slice($lines, max(0, $t[2] - 5), 5));
+            if (!str_contains($context, "function_exists('" . strtolower($t[1]) . "')")) {
+                $bad[] = basename($file) . ':' . $t[2] . ' ' . $t[1] . '()';
+            }
+        }
+    }
+    same([], $bad, 'error_log(), mail() and chmod() only right after a function_exists() check (use app_log() for logging)');
+});

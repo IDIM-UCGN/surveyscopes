@@ -35,7 +35,8 @@ function http_start(int $port): mixed
 {
     $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
     $process = proc_open(
-        [PHP_BINARY, '-S', '127.0.0.1:' . $port, 'tools/dev-router.php'],
+        // Like some shared hosts: error_log(), mail() and chmod() are disabled (see src/log.php).
+        [PHP_BINARY, '-d', 'disable_functions=error_log,mail,chmod', '-S', '127.0.0.1:' . $port, 'tools/dev-router.php'],
         [0 => ['pipe', 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']],
         $pipes,
         (string) realpath(SS_ROOT)

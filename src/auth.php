@@ -43,7 +43,7 @@ function auth_setting(string $key): int
     }
     if (!isset($logged[$key])) {
         $logged[$key] = true;
-        error_log(sprintf('[surveyscopes] invalid config auth.%s, using default %d', $key, SS_AUTH_DEFAULTS[$key]));
+        app_log(sprintf('invalid config auth.%s, using default %d', $key, SS_AUTH_DEFAULTS[$key]));
     }
     return SS_AUTH_DEFAULTS[$key];
 }
@@ -62,7 +62,7 @@ function auth_available(): bool
         return false;
     }
     if (auth_key() === null) {
-        error_log('[surveyscopes] login disabled: app_key missing or shorter than 32 characters');
+        app_log('login disabled: app_key missing or shorter than 32 characters');
         return false;
     }
     return true;
@@ -379,7 +379,7 @@ function record_failure(array $keys): void
     $window = auth_setting('window_minutes');
     foreach ($keys as $type => $hash) {
         if (LoginAttempts::countRecent($type, $hash, $window) === auth_setting('max_attempts_' . $type)) {
-            error_log(sprintf('[surveyscopes] login throttled: key_type=%s key=%s window=%dmin', $type, substr($hash, 0, 12), $window));
+            app_log(sprintf('login throttled: key_type=%s key=%s window=%dmin', $type, substr($hash, 0, 12), $window));
         }
     }
 }
@@ -437,7 +437,7 @@ function dummy_password_hash(): string
     // Not cached: still correct, only slower on failure paths. Logging is
     // sampled (about 1 in 100 calls) because there is nowhere to keep a counter.
     if (!write_file_atomic($file, $created . "\n", 0600) && random_int(1, 100) === 1) {
-        error_log('[surveyscopes] cannot cache dummy password hash in data/ (directory not writable?)');
+        app_log('cannot cache dummy password hash in data/ (directory not writable?)');
     }
     return $hash = $created;
 }
@@ -457,7 +457,9 @@ function write_file_atomic(string $file, string $content, int $mode): bool
     if ($fh === false) {
         return false;
     }
-    @chmod($tmp, $mode); // before any content is written
+    if (function_exists('chmod')) { // some hosts disable it
+        @chmod($tmp, $mode); // before any content is written
+    }
     $ok = fwrite($fh, $content) === strlen($content);
     $ok = fclose($fh) && $ok;
     if (!$ok || !@rename($tmp, $file)) {

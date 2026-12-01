@@ -35,6 +35,31 @@ function ensure_schema(): void
     @file_put_contents($stateFile, $fingerprint . "\n", LOCK_EX);
 }
 
+/**
+ * MySQL errors that mean "this change is already there" (or "what is to be
+ * removed is already gone"). MySQL cannot roll back DDL, so a migration that
+ * failed halfway leaves its first statements applied; on the next attempt
+ * these errors are expected and skipped, everything else still fails.
+ * 1050 table exists, 1060 duplicate column, 1061 duplicate key name,
+ * 1091 cannot drop (does not exist), 1826 duplicate foreign key,
+ * 3821 check constraint not found, 3822 duplicate check constraint.
+ */
+const SS_MIGRATION_ALREADY_APPLIED = [1050, 1060, 1061, 1091, 1826, 3821, 3822];
+
+/** Run one migration statement; tolerate "already applied" errors (logged). */
+function migration_exec(PDO $pdo, string $version, string $statement): void
+{
+    try {
+        $pdo->exec($statement);
+    } catch (PDOException $e) {
+        $code = (int) ($e->errorInfo[1] ?? 0);
+        if (!in_array($code, SS_MIGRATION_ALREADY_APPLIED, true)) {
+            throw $e;
+        }
+        app_log(sprintf('migration %s: statement skipped, already applied (MySQL error %d: %s)', $version, $code, $e->getMessage()));
+    }
+}
+
 function run_migrations(PDO $pdo): void
 {
     $locked = (int) $pdo->query("SELECT GET_LOCK('surveyscopes_migrate', 30)")->fetchColumn();
@@ -61,7 +86,7 @@ function run_migrations(PDO $pdo): void
             $sql = preg_replace('/^\s*--.*$/m', '', (string) file_get_contents($file));
             foreach (preg_split('/;\s*$/m', (string) $sql) as $statement) {
                 if (trim($statement) !== '') {
-                    $pdo->exec($statement);
+                    migration_exec($pdo, $version, $statement);
                 }
             }
             $stmt = $pdo->prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)');

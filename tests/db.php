@@ -444,3 +444,17 @@ test('provision_admin with a display name', function (): void {
     throws(InvalidArgumentException::class, fn () => provision_admin('long@example.org', SS_TEST_PASSWORD, false, null, null, str_repeat('x', 256)), 'name too long');
     same(null, Members::findByEmail('long@example.org'), 'nothing created');
 });
+
+test('migrations: a half-applied migration is completed on the next run', function (): void {
+    // MySQL cannot roll back DDL: simulate 0003 applied but not recorded.
+    db()->exec("DELETE FROM schema_migrations WHERE version = '0003_password_resets'");
+    run_migrations(db());
+    same('1', (string) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version = '0003_password_resets'")->fetchColumn(), 'recorded again');
+    $check = db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS
+        WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'chk_login_attempts_type'")->fetchColumn();
+    same('1', (string) $check, 'check constraint present');
+    LoginAttempts::record(['reset' => str_repeat('a', 64)]);
+    ok(true, 'key type reset accepted');
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    throws(PDOException::class, fn () => migration_exec(db(), 'test', 'SELECT * FROM no_such_table_xyz'), 'other errors still fail');
+});

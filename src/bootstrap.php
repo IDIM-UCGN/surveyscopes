@@ -6,7 +6,9 @@ declare(strict_types=1);
 // else, with a clear message instead of an obscure error later on.
 if (PHP_VERSION_ID < 80300) {
     $message = 'SurveyScopes requires PHP 8.3 or newer; this server runs PHP ' . PHP_VERSION . '.';
-    error_log('[surveyscopes] ' . $message);
+    if (function_exists('error_log')) { // some hosts disable it, see src/log.php
+        error_log('[surveyscopes] ' . $message);
+    }
     if (PHP_SAPI === 'cli') {
         fwrite(STDERR, $message . "\n");
         exit(1);
@@ -19,6 +21,7 @@ if (PHP_VERSION_ID < 80300) {
 
 const SS_ROOT = __DIR__ . '/..';
 
+require __DIR__ . '/log.php';
 require __DIR__ . '/config.php';
 require __DIR__ . '/view.php';
 require __DIR__ . '/i18n.php';
@@ -40,7 +43,7 @@ date_default_timezone_set((string) config('timezone', 'UTC'));
 
 // Uncaught errors: log details, show a neutral page (no internals to visitors).
 set_exception_handler(static function (Throwable $e): void {
-    error_log('[surveyscopes] ' . $e::class . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+    app_log($e::class . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
     if (PHP_SAPI === 'cli') {
         // Command line (tests, tools/): no HTML page, and a non-zero exit code so that
         // scripts and CI notice the failure. The details were logged above.
@@ -52,11 +55,18 @@ set_exception_handler(static function (Throwable $e): void {
         header('Retry-After: 120');
         header('Content-Type: text/html; charset=utf-8');
     }
-    if (!isset($GLOBALS['ss_strings'])) {
-        set_locale(browser_locale());
+    try {
+        if (!isset($GLOBALS['ss_strings'])) {
+            set_locale(browser_locale());
+        }
+        $GLOBALS['ss_status_page'] = 'error';
+        require SS_ROOT . '/templates/status.php';
+    } catch (Throwable $inner) {
+        // The error page itself failed (e.g. the database is down): plain text, never an empty 500.
+        app_log('error page failed: ' . $inner::class . ': ' . $inner->getMessage());
+        echo "503 Service Unavailable
+";
     }
-    $GLOBALS['ss_status_page'] = 'error';
-    require SS_ROOT . '/templates/status.php';
 });
 
 // Maintenance mode during deployments (see docs/instances.md)

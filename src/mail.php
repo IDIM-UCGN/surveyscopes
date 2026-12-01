@@ -40,7 +40,7 @@ function mail_log_once(string $message): void
     static $logged = [];
     if (!isset($logged[$message])) {
         $logged[$message] = true;
-        error_log('[surveyscopes] ' . $message);
+        app_log($message);
     }
 }
 
@@ -178,9 +178,13 @@ function mail_deliver_mail(array $message): bool
     $body = PHP_OS_FAMILY === 'Windows' ? $message['body'] : str_replace("\r\n", "\n", $message['body']);
     $params = $message['envelope'] !== null ? '-f' . $message['envelope'] : '';
 
+    if (!function_exists('mail')) { // disabled by the host (disable_functions)
+        app_log('mail() is disabled on this server; the message was not sent');
+        return false;
+    }
     $sent = @mail($message['to'], $subject, $body, $headers, $params);
     if (!$sent) {
-        error_log('[surveyscopes] mail() reported a failure; the message was not sent (no address or content logged)');
+        app_log('mail() reported a failure; the message was not sent (no address or content logged)');
     }
     return $sent;
 }
@@ -200,7 +204,7 @@ function mail_deliver_log(array $message): bool
 {
     $dir = mail_log_dir();
     if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
-        error_log('[surveyscopes] mail log directory cannot be created');
+        app_log('mail log directory cannot be created');
         return false;
     }
     if (!is_file($dir . '/.htaccess')) {
@@ -213,9 +217,9 @@ function mail_deliver_log(array $message): bool
     }
     $name = gmdate('Ymd-His') . '-' . bin2hex(random_bytes(6)) . '.eml';
     if (!write_file_atomic($dir . '/' . $name, implode("\r\n", $lines) . "\r\n\r\n" . $message['body'], 0600)) {
-        error_log('[surveyscopes] mail log file cannot be written');
+        app_log('mail log file cannot be written');
         return false;
     }
-    error_log('[surveyscopes] mail transport "log": message written to ' . $name . ' (development only, the file may contain live links)');
+    app_log('mail transport "log": message written to ' . $name . ' (development only, the file may contain live links)');
     return true;
 }

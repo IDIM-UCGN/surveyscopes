@@ -164,7 +164,7 @@ function setup_token(?string $path = null, ?int $now = null): ?string
     }
     if ($reason !== null) {
         if (random_int(1, 100) === 1) {
-            error_log('[surveyscopes] setup token file ignored: ' . $reason);
+            app_log('setup token file ignored: ' . $reason);
         }
         return null;
     }
