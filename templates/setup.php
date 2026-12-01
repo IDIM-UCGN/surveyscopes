@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-/** @var bool $unavailable @var ?string $error @var string $email */
+/** @var bool $unavailable @var ?string $error @var string $email @var string $displayName */
 ?>
 <main class="container py-5">
     <div class="row justify-content-center">
@@ -24,6 +24,11 @@ declare(strict_types=1);
                 <div class="mb-3">
                     <label class="form-label" for="setup-email"><?= t('setup.email') ?></label>
                     <input class="form-control" type="email" id="setup-email" name="email" value="<?= e($email) ?>" maxlength="254" autocomplete="email" required>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="setup-name"><?= t('setup.display_name') ?></label>
+                    <input class="form-control" type="text" id="setup-name" name="display_name" value="<?= e($displayName) ?>" maxlength="255" autocomplete="name">
+                    <div class="form-text"><?= t('setup.display_name_help') ?></div>
                 </div>
                 <div class="mb-3">
                     <label class="form-label" for="setup-password"><?= t('setup.password') ?></label>

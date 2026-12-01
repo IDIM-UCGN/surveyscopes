@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 final class LoginAttempts
 {
-    public const TYPES = ['pair', 'account', 'ip', 'setup'];
+    public const TYPES = ['pair', 'account', 'ip', 'setup', 'reset'];
 
     /** Number of attempts for one key within the last $minutes. */
     public static function countRecent(string $type, string $hash, int $minutes): int

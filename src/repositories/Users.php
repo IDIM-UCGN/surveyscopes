@@ -23,7 +23,8 @@ final class Users
     /** Account of an active member, without password_hash, or null (disabled or deleted). */
     public static function findActiveById(int $id): ?array
     {
-        $stmt = db()->prepare("SELECT u.id, u.member_id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status, u.last_login_at
+        $stmt = db()->prepare("SELECT u.id, u.member_id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status, u.last_login_at,
+                u.password_changed_at
             FROM users u JOIN members m ON m.id = u.member_id
             WHERE u.id = ? AND m.status = 'active'");
         $stmt->execute([$id]);
@@ -52,8 +53,19 @@ final class Users
         return (int) db()->lastInsertId();
     }
 
-    /** Store a new password hash (recovery, or a rehash after PASSWORD_DEFAULT changed). */
+    /**
+     * Store a new password (change, reset, recovery). Sets password_changed_at,
+     * so sessions that signed in earlier are ended (see current_user()).
+     */
     public static function setPassword(int $id, string $passwordHash): void
+    {
+        $now = db_now();
+        db()->prepare('UPDATE users SET password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?')
+            ->execute([$passwordHash, $now, $now, $id]);
+    }
+
+    /** Same password, new hash (PASSWORD_DEFAULT changed): other sessions stay signed in. */
+    public static function rehashPassword(int $id, string $passwordHash): void
     {
         db()->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
             ->execute([$passwordHash, db_now(), $id]);

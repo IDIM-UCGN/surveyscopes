@@ -272,7 +272,7 @@ test('send_mail: the log transport writes a complete message', function (): void
     same(1, count($files), 'one .eml file');
     $raw = (string) file_get_contents($files[0]);
     [$h, $text, $rawBody] = mail_test_parse($raw);
-    same('noreply@example.org', $h['From'] ?? null, 'From');
+    same(site_name() . ' <noreply@example.org>', mb_decode_mimeheader($h['From'] ?? ''), 'From: site name and address');
     same('anna@example.org', $h['To'] ?? null, 'To is normalised');
     same('Bitte bestätigen – SurveyScopes', mb_decode_mimeheader($h['Subject'] ?? ''), 'subject round trip');
     same('1.0', $h['MIME-Version'] ?? null, 'MIME-Version');
@@ -450,7 +450,7 @@ test('mail_deliver_mail with a fake sendmail (Linux and CI only)', function (): 
     [$head, $body] = preg_split('/\r?\n\r?\n/', $got['message'], 2);
     $lines = preg_split('/\r?\n/', $head);
     ok(in_array('To: anna@example.org', $lines, true), 'To header');
-    ok(in_array('From: noreply@example.org', $lines, true), 'From header');
+    ok(in_array('From: ' . mail_from_header('noreply@example.org', site_name()), $lines, true), 'From header');
     ok(in_array('Content-Type: text/plain; charset=UTF-8', $lines, true), 'Content-Type header');
     // mbstring leaves a leading all-ASCII word unencoded ("Subject: Bitte =?UTF-8?B?...?="), so check the
     // decoded value and that the non-ASCII part is MIME-encoded, not the exact prefix.
@@ -482,4 +482,69 @@ test('test_db_allowed: the database tests only run on test databases', function 
     same(false, test_db_allowed('surveyscopes', ''), 'empty confirmation');
     same(false, test_db_allowed('surveyscopes', '1'), 'a bare "1" is not a confirmation');
     same(false, test_db_allowed('surveyscopes', null), 'no confirmation');
+});
+
+/* ------------------------------------------- accounts, preferences, reset */
+
+test('mail_from_header: site name as encoded display name', function (): void {
+    same('noreply@example.org', mail_from_header('noreply@example.org', ''), 'no name: address only');
+    same('noreply@example.org', mail_from_header('noreply@example.org', " \t\u{200B}"), 'only invisible characters: address only');
+    $h = mail_from_header('noreply@example.org', 'Uni Köln Surveys');
+    same('Uni Köln Surveys <noreply@example.org>', mb_decode_mimeheader($h), 'round trip');
+    $evil = mail_from_header('noreply@example.org', "Evil, \"Name\" <x@evil.example>\r\nBcc: all@example.org");
+    ok(!str_contains($evil, "\n") && !str_contains($evil, "\r"), 'no line break in the header');
+    ok(str_ends_with($evil, ' <noreply@example.org>'), 'the real address stays the only address');
+    ok(preg_match('/^=\?UTF-8\?B\?[A-Za-z0-9+\/=]+\?= </', $evil) === 1, 'name is one encoded word');
+    $long = mail_from_header('noreply@example.org', str_repeat('Ü', 60));
+    ok(strlen(explode(' ', $long)[0]) <= 75, 'encoded word at most 75 characters');
+    same(str_repeat('Ü', 22) . ' <noreply@example.org>', mb_decode_mimeheader($long), 'cut at a character boundary (45 bytes)');
+});
+
+test('password_changed_since_login', function (): void {
+    $t = 1_800_000_000;
+    $at = static fn (int $ts): string => gmdate('Y-m-d H:i:s', $ts);
+    same(false, password_changed_since_login(null, ['login_at' => $t]), 'never changed');
+    same(false, password_changed_since_login($at($t - 60), ['login_at' => $t]), 'changed before login');
+    same(false, password_changed_since_login($at($t), ['login_at' => $t]), 'same second');
+    same(true, password_changed_since_login($at($t + 1), ['login_at' => $t]), 'changed after login');
+    same(false, password_changed_since_login($at($t + 1), ['login_at' => $t, 'password_at' => $t + 1]), 'changed in this session');
+    same(true, password_changed_since_login($at($t + 5), ['login_at' => $t, 'password_at' => $t + 1]), 'changed again elsewhere');
+    same(true, password_changed_since_login($at($t), []), 'session without times');
+});
+
+test('request_origin', function (): void {
+    $saved = $_SERVER;
+    $cases = [
+        ['surveys.example.org', '', 'http://surveys.example.org'],
+        ['Surveys.Example.org:8443', 'on', 'https://surveys.example.org:8443'],
+        ['127.0.0.1:8000', '', 'http://127.0.0.1:8000'],
+        ['[::1]:8080', '1', 'https://[::1]:8080'],
+        ['evil.example/path', '', null],
+        ['evil.example@good.example', '', null],
+        ["good.example\r\nX: y", '', null],
+        ['', '', null],
+        ['-bad.example', '', null],
+    ];
+    foreach ($cases as [$host, $https, $expected]) {
+        $_SERVER['HTTP_HOST'] = $host;
+        $_SERVER['HTTPS'] = $https;
+        unset($_SERVER['HTTP_X_FORWARDED_PROTO']);
+        same($expected, request_origin(), 'Host ' . json_encode($host));
+    }
+    $_SERVER = $saved;
+});
+
+test('trusted_base_url prefers config base_url', function (): void {
+    $before = $GLOBALS['ss_config']['base_url'] ?? '';
+    set_config('base_url', 'https://surveys.example.org/');
+    same('https://surveys.example.org', trusted_base_url(), 'config, trailing slash removed');
+    $GLOBALS['ss_config']['base_url'] = $before;
+});
+
+test('password_reset_lookup rejects malformed tokens', function (): void {
+    same(null, password_reset_lookup(null), 'null');
+    same(null, password_reset_lookup(['a']), 'array');
+    same(null, password_reset_lookup('abc'), 'too short');
+    same(null, password_reset_lookup(str_repeat('g', 64)), 'not hex');
+    same(null, password_reset_lookup(str_repeat('A', 64)), 'upper case');
 });

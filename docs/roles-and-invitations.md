@@ -41,7 +41,7 @@ All code stays within the existing rules: PHP 8.3 or newer (decision 8), no Comp
 | 10 | **Open registration.** Anyone can register; registration always requires proof of mailbox control. Name matching never reveals anything to the registering person; possible duplicates (same name, different email) are shown to admins only, who can merge member records. | Decided. |
 | 11 | **Survey info text** in emails is the survey's own description. | Decided. |
 | 12 | **Display name** on members: full name, visible to everyone who can see the member. | Decided. |
-| 13 | **`mail.from`** is configured by admins per instance in the settings; the system checks that it is valid before sending. | Decided. |
+| 13 | **`mail.from`** is configured by admins per instance in the settings; the system checks that it is valid before sending. | Decided; implemented on the admin preferences page (with test e-mail), `config mail.from` as fallback. The site name is the sender name. |
 
 ## 3. Roles and permissions
 

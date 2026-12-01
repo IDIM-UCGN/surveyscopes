@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-/** @var string $headline @var string $intro @var string $more @var bool $showSurveyList @var array $surveys @var ?string $notice */
+/** @var string $headline @var string $intro @var string $more @var bool $showSurveyList @var array $surveys @var ?string $notice @var ?array $account */
 ?>
 <main>
 <?php if (($notice ?? null) !== null): ?>
@@ -16,9 +16,23 @@ declare(strict_types=1);
                 <div class="col-lg-8 py-lg-4">
                     <h1 class="display-5 fw-bold mb-4"><?= e($headline) ?></h1>
                     <div class="lead mb-4"><?= markup($intro) ?></div>
+                    <div class="d-flex flex-wrap gap-2">
 <?php if ($showSurveyList): ?>
-                    <a class="btn btn-primary btn-lg" href="<?= e(url('surveys')) ?>"><?= t('front.cta') ?></a>
+                        <a class="btn btn-primary btn-lg" href="<?= e(url('surveys')) ?>"><?= t('front.cta') ?></a>
 <?php endif; ?>
+<?php if (($account ?? null) === null): ?>
+                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('login')) ?>"><?= t('front.sign_in') ?></a>
+<?php else: ?>
+<?php if (user_is_admin($account)): ?>
+                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a>
+<?php endif; ?>
+                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a>
+                        <form method="post" action="<?= e(url('logout')) ?>" class="d-inline">
+                            <?= csrf_field() ?>
+                            <button class="btn btn-outline-secondary btn-lg" type="submit"><?= t('logout.submit') ?></button>
+                        </form>
+<?php endif; ?>
+                    </div>
                 </div>
             </div>
         </div>

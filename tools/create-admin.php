@@ -5,12 +5,12 @@ declare(strict_types=1);
 /*
  * CLI: create the first admin, or recover access to an existing address.
  *
- *   php tools/create-admin.php <email> [--update]
+ *   php tools/create-admin.php <email> [--update] [--name="Full Name"]
  *
  * Without --update an existing address is refused. With --update the
  * address gets the admin flag, is enabled again and gets the new password
  * (an account is created if it had none); throttle rows for the address
- * are cleared.
+ * are cleared. --name sets the display name (shown to other members).
  *
  * Password: typed twice at a prompt. It is hidden only on POSIX systems
  * with a terminal, stty and shell_exec(). On Windows (and wherever these
@@ -27,7 +27,7 @@ if (PHP_SAPI !== 'cli') {
     exit(1);
 }
 
-$usage = 'Usage: php tools/create-admin.php <email> [--update]';
+$usage = 'Usage: php tools/create-admin.php <email> [--update] [--name="Full Name"]';
 
 /** Print one line on STDERR and exit with 1. */
 $fail = static function (string $message): void {
@@ -61,9 +61,12 @@ $prompt = static function (string $label) use ($canHide): string {
 try {
     $email = null;
     $update = false;
+    $name = null;
     foreach (array_slice($argv, 1) as $arg) {
         if ($arg === '--update') {
             $update = true;
+        } elseif (str_starts_with($arg, '--name=')) {
+            $name = substr($arg, strlen('--name='));
         } elseif (str_starts_with($arg, '-')) {
             $fail('Unknown option ' . $arg . '. ' . $usage);
         } elseif ($email === null) {
@@ -104,7 +107,7 @@ try {
     }
 
     run_migrations(db());
-    $result = provision_admin($email, $password, $update);
+    $result = provision_admin($email, $password, $update, null, null, $name);
 
     echo $result['result'] . ' ' . $result['email'] . "\n";
     if ($result['warning'] !== null) {

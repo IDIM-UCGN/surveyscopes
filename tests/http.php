@@ -404,6 +404,112 @@ test('HTTP: routing of the admin pages', function (): void {
     same(404, http_request('GET', '/fr/admin', [], $jar)['status'], 'unsupported language');
 });
 
+test('HTTP: sign-in button on the front page; login page links', function (): void {
+    $jar = [];
+    $home = http_request('GET', '/en/', [], $jar);
+    ok(str_contains($home['body'], 'btn btn-outline-secondary btn-lg" href="/en/login"'), 'sign-in button in the hero');
+    same(false, isset($home['headers']['set-cookie']), 'still no cookie for visitors');
+    $login = http_request('GET', '/en/login', [], $jar)['body'];
+    ok(str_contains($login, 'href="/en/password-forgot"'), 'forgot-password link');
+    ok(str_contains($login, 'href="/en/register"'), 'register button');
+    $register = http_request('GET', '/de/register', [], $jar);
+    same(200, $register['status'], 'register placeholder page');
+    ok(str_contains($register['body'], '<meta name="robots" content="noindex, nofollow">'), 'register page noindex');
+});
+
+test('HTTP: forgot password gives one answer for every address', function (): void {
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    http_person('forgot@example.org', false);
+    $messages = [];
+    foreach (['forgot@example.org', 'unknown@example.org'] as $email) {
+        $jar = [];
+        $page = http_request('GET', '/en/password-forgot', [], $jar);
+        same(200, $page['status'], 'forgot page');
+        $r = http_request('POST', '/en/password-forgot', ['_csrf' => http_csrf($page['body']), 'email' => $email], $jar);
+        same([303, '/en/password-forgot'], [$r['status'], http_location($r)], 'PRG for ' . $email);
+        $messages[] = http_alert(http_request('GET', '/en/password-forgot', [], $jar)['body']);
+    }
+    ok($messages[0] !== null && $messages[0] === $messages[1], 'identical message for a known and an unknown address');
+    $jar = [];
+    $r = http_request('POST', '/en/password-forgot', ['email' => 'forgot@example.org'], $jar);
+    same(400, $r['status'], 'CSRF required');
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+});
+
+test('HTTP: reset link handling', function (): void {
+    $jar = [];
+    $r = http_request('GET', '/en/password-reset?token=' . str_repeat('0', 64), [], $jar);
+    same([303, '/en/password-reset'], [$r['status'], http_location($r)], 'token moved out of the URL');
+    ok(in_array('no-referrer', $r['headers']['referrer-policy'] ?? [], true), 'Referrer-Policy: no-referrer');
+    $page = http_request('GET', '/en/password-reset', [], $jar);
+    same(200, $page['status'], 'reset page');
+    ok(str_contains($page['body'], 'This link is invalid'), 'unknown token: invalid-link message');
+    ok(!str_contains($page['body'], 'name="password"'), 'no password form for an invalid link');
+});
+
+test('HTTP: change password needs a signed-in member', function (): void {
+    $jar = [];
+    $r = http_request('GET', '/en/password-change', [], $jar);
+    same([302, '/en/login'], [$r['status'], http_location($r)], 'signed out: to the login page');
+    http_person('changer@example.org', false);
+    http_login($jar, 'changer@example.org');
+    $page = http_request('GET', '/en/password-change', [], $jar);
+    same(200, $page['status'], 'change page for a member');
+    $r = http_request('POST', '/en/password-change', [
+        '_csrf' => http_csrf($page['body']),
+        'current_password' => SS_HTTP_PASSWORD,
+        'password' => 'a brand new password',
+        'password_repeat' => 'a brand new password',
+    ], $jar);
+    same(303, $r['status'], 'PRG');
+    $after = http_request('GET', '/en/password-change', [], $jar);
+    same(200, $after['status'], 'still signed in after the change');
+    ok(str_contains((string) http_alert($after['body']), 'Your password has been changed'), 'success message');
+    $fresh = [];
+    same('/en/', http_location(http_login($fresh, 'changer@example.org', 'a brand new password')), 'new password works');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: admin preferences: site name, sender, test mail; remembered site address', function (): void {
+    $original = db()->query("SELECT value, source FROM settings WHERE setting_key = 'site_name'")->fetch();
+    Settings::delete('_base_url');
+    http_person('prefs-admin@example.org', true);
+    $jar = [];
+    http_login($jar, 'prefs-admin@example.org');
+    same('http://127.0.0.1:' . $GLOBALS['ss_http']['port'], settings_all(true)['_base_url'] ?? null, 'site address remembered at admin sign-in');
+
+    $page = http_request('GET', '/en/admin/settings', [], $jar);
+    same(200, $page['status'], 'preferences page');
+    $r = http_request('POST', '/en/admin/settings', ['_csrf' => http_csrf($page['body']), 'action' => 'save', 'site_name' => 'Prefs Test Site', 'mail_from' => 'not-an-address'], $jar);
+    same(303, $r['status'], 'PRG');
+    ok(str_contains((string) http_alert(http_request('GET', '/en/admin/settings', [], $jar)['body']), 'valid sender address'), 'invalid sender rejected');
+    $page = http_request('GET', '/en/admin/settings', [], $jar);
+    http_request('POST', '/en/admin/settings', ['_csrf' => http_csrf($page['body']), 'action' => 'save', 'site_name' => 'Prefs Test Site', 'mail_from' => 'Sender@Example.org'], $jar);
+    $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+    ok(str_contains($page, 'value="Prefs Test Site"'), 'site name saved');
+    ok(str_contains($page, 'value="sender@example.org"'), 'sender saved, normalised');
+    ok(str_contains(http_request('GET', '/en/', [], $jar)['body'], 'Prefs Test Site'), 'site name used on the site');
+
+    $r = http_request('POST', '/en/admin/settings', ['_csrf' => http_csrf($page), 'action' => 'test_mail'], $jar);
+    same(303, $r['status'], 'test mail: PRG');
+    ok(http_alert(http_request('GET', '/en/admin/settings', [], $jar)['body']) !== null, 'test mail: result shown');
+
+    $member = [];
+    http_person('prefs-member@example.org', false);
+    http_login($member, 'prefs-member@example.org');
+    same(403, http_request('GET', '/en/admin/settings', [], $member)['status'], 'members without the admin flag: 403');
+
+    Settings::delete('mail_from');
+    Settings::delete('_base_url');
+    if (is_array($original)) {
+        db()->prepare("UPDATE settings SET value = ?, source = ? WHERE setting_key = 'site_name'")
+            ->execute([$original['value'], $original['source']]);
+    } else {
+        Settings::delete('site_name');
+    }
+    db()->exec('DELETE FROM login_attempts');
+});
+
 foreach (['login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }

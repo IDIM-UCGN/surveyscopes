@@ -39,12 +39,15 @@ function provision_admin(
     string $password,
     bool $allowUpdate,
     ?int $createdBy = null,
-    ?callable $beforeCommit = null
+    ?callable $beforeCommit = null,
+    ?string $displayName = null
 ): array {
     $valid = Members::validEmail($email);
     if ($valid === null) {
         throw new InvalidArgumentException('Invalid e-mail address (ASCII only, at most 254 characters).');
     }
+    // Throws InvalidArgumentException for invalid UTF-8 or more than 255 characters.
+    $name = Members::cleanDisplayName($displayName);
     $problem = validate_new_password($password);
     if ($problem !== null) {
         $messages = [
@@ -62,7 +65,7 @@ function provision_admin(
     try {
         $member = Members::findByEmailForUpdate($valid);
         if ($member === null) {
-            $memberId = Members::create($valid, true, $createdBy);
+            $memberId = Members::create($valid, true, $createdBy, $name);
             $userId = Users::create($memberId, $hash);
             Members::markClaimed($memberId);
             $result = 'created';
@@ -73,6 +76,9 @@ function provision_admin(
             // Granting and enabling: plain updates inside this transaction (no guard needed).
             Members::setAdmin($memberId, true);
             Members::setStatus($memberId, 'active');
+            if ($name !== null) {
+                Members::setDisplayName($memberId, $name); // an empty name keeps the stored one
+            }
             $userId = Users::findIdByMemberIdForUpdate($memberId);
             if ($userId === null) {
                 $userId = Users::create($memberId, $hash);
@@ -169,15 +175,21 @@ function setup_token(?string $path = null, ?int $now = null): ?string
  * Process the setup form. Returns 'done', or the key of the problem; the
  * page shows the translation "setup.<key>": failed (wrong token), throttled,
  * unavailable, invalid_email, mismatch, too_short, too_long, invalid,
- * not_writable, delete_failed.
+ * not_writable, delete_failed, invalid_name.
  *
  * An existing address is recovered (admin flag, active, new password), the
  * same as tools/create-admin.php --update: whoever can write the token file
  * into data/ is trusted at that level. The token file is deleted inside the
  * database transaction; if that fails, nothing is changed.
  */
-function setup_run(mixed $tokenInput, mixed $email, mixed $password, mixed $repeat, ?string $tokenPath = null): string
-{
+function setup_run(
+    mixed $tokenInput,
+    mixed $email,
+    mixed $password,
+    mixed $repeat,
+    ?string $tokenPath = null,
+    mixed $displayName = null
+): string {
     $tokenPath ??= setup_token_path();
     if (!auth_available()) {
         return 'unavailable';
@@ -200,6 +212,14 @@ function setup_run(mixed $tokenInput, mixed $email, mixed $password, mixed $repe
     if (!is_string($email) || Members::validEmail($email) === null) {
         return 'invalid_email';
     }
+    if ($displayName !== null && !is_string($displayName)) {
+        return 'invalid_name';
+    }
+    try {
+        $name = Members::cleanDisplayName($displayName);
+    } catch (InvalidArgumentException) {
+        return 'invalid_name';
+    }
     if (!is_string($password) || !is_string($repeat) || $password !== $repeat) {
         return 'mismatch';
     }
@@ -216,7 +236,7 @@ function setup_run(mixed $tokenInput, mixed $email, mixed $password, mixed $repe
             if (!@unlink($tokenPath)) {
                 throw new SetupTokenException('The setup token file could not be deleted.');
             }
-        });
+        }, $name);
     } catch (SetupTokenException) {
         return 'delete_failed';
     }

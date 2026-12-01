@@ -274,3 +274,173 @@ test('setup_run: unwritable data directory (not on Windows or as root)', functio
     unlink($path);
     rmdir($dir);
 });
+
+/* ------------------------------------------- accounts, preferences, reset */
+
+/** A member with an account and SS_TEST_PASSWORD; returns the user id. */
+function test_account(string $email, bool $admin = false): int
+{
+    $memberId = Members::create($email, $admin, null);
+    $userId = Users::create($memberId, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
+    Members::markClaimed($memberId);
+    return $userId;
+}
+
+/**
+ * Read and remove the mails in $dir. Returns [token or null, headers, text]
+ * of the single mail, or [null, [], ''] if there is not exactly one.
+ */
+function test_take_reset_mail(string $dir): array
+{
+    $files = mail_test_files($dir);
+    $result = [null, [], ''];
+    if (count($files) === 1) {
+        [$headers, $text] = mail_test_parse((string) file_get_contents($files[0]));
+        $token = preg_match('#/en/password-reset\?token=([0-9a-f]{64})#', $text, $m) === 1 ? $m[1] : null;
+        $result = [$token, $headers, $text];
+    }
+    foreach ($files as $file) {
+        unlink($file);
+    }
+    return $result;
+}
+
+test('Settings: set, read, delete; mail_from from preferences', function (): void {
+    $before = $GLOBALS['ss_config']['mail'] ?? null;
+    set_config('mail.from', 'config@example.org');
+    Settings::delete('mail_from');
+    same('config@example.org', mail_from(), 'config fallback');
+    Settings::set('mail_from', 'prefs@example.org');
+    same('prefs@example.org', setting('mail_from'), 'setting stored and cache refreshed');
+    same('prefs@example.org', mail_from(), 'preferences win over config');
+    Settings::set('mail_from', 'not an address');
+    same('config@example.org', mail_from(), 'invalid setting falls back to config');
+    Settings::delete('mail_from');
+    same(null, setting('mail_from'), 'deleted');
+    $source = db()->query("SELECT source FROM settings WHERE setting_key = 'site_name'")->fetchColumn();
+    ok($source === false || in_array($source, ['seed', 'admin'], true), 'site_name row untouched');
+    $GLOBALS['ss_config']['mail'] = $before;
+});
+
+test('remember_base_url and trusted_base_url', function (): void {
+    $saved = [$_SERVER, $GLOBALS['ss_config']['base_url'] ?? ''];
+    Settings::delete('_base_url');
+    set_config('base_url', '');
+    same(null, trusted_base_url(), 'nothing known yet');
+    $_SERVER['HTTP_HOST'] = 'surveys.example.org';
+    $_SERVER['HTTPS'] = 'on';
+    remember_base_url();
+    same('https://surveys.example.org', trusted_base_url(), 'remembered from an admin request');
+    $_SERVER['HTTP_HOST'] = 'evil.example/x';
+    remember_base_url();
+    same('https://surveys.example.org', trusted_base_url(), 'malformed Host ignored');
+    set_config('base_url', 'https://config.example.org');
+    $_SERVER['HTTP_HOST'] = 'other.example.org';
+    remember_base_url();
+    same('https://config.example.org', trusted_base_url(), 'config wins');
+    same('https://surveys.example.org', setting('_base_url'), 'nothing remembered while config is set');
+    Settings::delete('_base_url');
+    [$_SERVER, $GLOBALS['ss_config']['base_url']] = $saved;
+});
+
+test('password reset: request, mail, single use, new password', function (): void {
+    set_locale('en'); // pages call page() first; the CLI has no language loaded otherwise
+    $dir = mail_test_setup();
+    $savedBase = $GLOBALS['ss_config']['base_url'] ?? '';
+    set_config('base_url', 'https://surveys.example.org');
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    $userId = test_account('reset@example.org');
+
+    same('sent', password_reset_request('nobody@example.org'), 'unknown address: same answer');
+    same([], mail_test_files($dir), 'no mail for an unknown address');
+    same('sent', password_reset_request('not an address'), 'invalid input: same answer');
+
+    same('sent', password_reset_request('Reset@Example.org'), 'known address');
+    [$first, $h, $text] = test_take_reset_mail($dir);
+    ok($first !== null, 'mail contains a reset link on the trusted site address');
+    same('reset@example.org', $h['To'] ?? null, 'sent to the account');
+    ok(str_contains($text, 'https://surveys.example.org/en/password-reset?token='), 'link uses base_url');
+    ok(str_contains($text, 'within 60 minutes'), 'mail text with the validity');
+    $row = db()->query("SELECT token_hash FROM password_resets WHERE user_id = $userId")->fetchColumn();
+    same(hash('sha256', (string) $first), $row, 'only the hash is stored');
+
+    same('sent', password_reset_request('reset@example.org'), 'second request');
+    [$second] = test_take_reset_mail($dir);
+    ok($second !== null && $second !== $first, 'new token');
+    same(null, password_reset_lookup($first), 'the older link no longer works');
+    ok(password_reset_lookup($second) !== null, 'the newest link works');
+
+    same('mismatch', password_reset_complete($second, 'new password one', 'new password two'), 'mismatch');
+    same('too_short', password_reset_complete($second, 'short', 'short'), 'too short');
+    same('invalid_link', password_reset_complete($first, 'a new password!', 'a new password!'), 'old link');
+    same('done', password_reset_complete($second, 'a new password!', 'a new password!'), 'done');
+    same('invalid_link', password_reset_complete($second, 'another password', 'another password'), 'link used only once');
+    same('failed', attempt_login('reset@example.org', SS_TEST_PASSWORD), 'old password no longer works');
+    same('ok', attempt_login('reset@example.org', 'a new password!'), 'new password works');
+    logout_user();
+    same('0', (string) db()->query("SELECT COUNT(*) FROM password_resets WHERE user_id = $userId")->fetchColumn(), 'no open links left');
+
+    // Expired link
+    PasswordResets::create($userId, hash('sha256', str_repeat('ab', 32)), 0);
+    same(null, password_reset_lookup(str_repeat('ab', 32)), 'expired link');
+
+    // Disabled account: same answer, no mail
+    $count = 0;
+    Members::setStatus(Members::findByEmail('reset@example.org')['id'], 'disabled');
+    same('sent', password_reset_request('reset@example.org'), 'disabled: same answer');
+    same($count, count(mail_test_files($dir)), 'no mail for a disabled account');
+    Members::setStatus(Members::findByEmail('reset@example.org')['id'], 'active');
+
+    // No trusted site address: no mail
+    set_config('base_url', '');
+    Settings::delete('_base_url');
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    same('sent', password_reset_request('reset@example.org'), 'no site address: same answer');
+    same($count, count(mail_test_files($dir)), 'no mail without a trusted site address');
+
+    $GLOBALS['ss_config']['base_url'] = $savedBase;
+    mail_test_cleanup($dir);
+});
+
+test('password reset: requests are throttled per address and client', function (): void {
+    $dir = mail_test_setup();
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    set_config('auth.max_attempts_reset', 2);
+    same('sent', password_reset_request('limit@example.org'), 'first');
+    same('sent', password_reset_request('limit@example.org'), 'second');
+    same('throttled', password_reset_request('limit@example.org'), 'third is throttled');
+    $GLOBALS['ss_config']['auth'] = [];
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    mail_test_cleanup($dir);
+});
+
+test('password change and ending other sessions', function (): void {
+    $userId = test_account('change@example.org');
+    same('ok', attempt_login('change@example.org', SS_TEST_PASSWORD), 'login');
+    $user = current_user();
+    same('wrong_current', password_change($user, 'wrong password!', 'new password 123', 'new password 123'), 'wrong current password');
+    same('mismatch', password_change($user, SS_TEST_PASSWORD, 'new password 123', 'new password 456'), 'mismatch');
+    same('too_short', password_change($user, SS_TEST_PASSWORD, 'short', 'short'), 'too short');
+    same('done', password_change($user, SS_TEST_PASSWORD, 'new password 123', 'new password 123'), 'done');
+    same('change@example.org', current_user()['email'] ?? null, 'this session stays signed in');
+    ok(password_verify('new password 123', (string) Users::findByEmail('change@example.org')['password_hash']), 'new hash stored');
+
+    // A change made elsewhere (later than this session's own change) ends this session.
+    db()->prepare('UPDATE users SET password_changed_at = ? WHERE id = ?')
+        ->execute([gmdate('Y-m-d H:i:s', time() + 5), $userId]);
+    reset_current_user();
+    same(null, current_user(), 'session ended after a change elsewhere');
+    logout_user();
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('provision_admin with a display name', function (): void {
+    provision_admin('named@example.org', SS_TEST_PASSWORD, false, null, null, '  Nora   Named ');
+    same('Nora Named', Members::findByEmail('named@example.org')['display_name'], 'name stored, cleaned');
+    provision_admin('named@example.org', SS_TEST_PASSWORD, true);
+    same('Nora Named', Members::findByEmail('named@example.org')['display_name'], 'recovery without a name keeps it');
+    provision_admin('named@example.org', SS_TEST_PASSWORD, true, null, null, 'Nora N.');
+    same('Nora N.', Members::findByEmail('named@example.org')['display_name'], 'recovery with a name updates it');
+    throws(InvalidArgumentException::class, fn () => provision_admin('long@example.org', SS_TEST_PASSWORD, false, null, null, str_repeat('x', 256)), 'name too long');
+    same(null, Members::findByEmail('long@example.org'), 'nothing created');
+});

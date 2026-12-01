@@ -22,6 +22,8 @@ const SS_AUTH_DEFAULTS = [
     'max_attempts_ip' => 30,
     'max_attempts_setup' => 10,
     'setup_token_max_age_hours' => 24,
+    'max_attempts_reset' => 5,
+    'reset_link_minutes' => 60,
 ];
 
 const SS_EMAIL_MAX_BYTES = 254;
@@ -153,7 +155,7 @@ function session_expiry_reason(array $session, int $now, int $idleSeconds, int $
 /** Drop the login from the session but keep the session (e.g. for a flash message). */
 function end_user_session(): void
 {
-    unset($_SESSION['user_id'], $_SESSION['login_at'], $_SESSION['last_seen'], $_SESSION['_csrf']);
+    unset($_SESSION['user_id'], $_SESSION['login_at'], $_SESSION['last_seen'], $_SESSION['password_at'], $_SESSION['_csrf']);
     session_regenerate_id(true);
     reset_current_user();
 }
@@ -200,10 +202,30 @@ function current_user(): ?array
         $user = Users::findActiveById($id);
         if ($user === null) {
             end_user_session(); // disabled or deleted meanwhile
+        } elseif (password_changed_since_login($user['password_changed_at'] ?? null, $_SESSION)) {
+            $user = null;
+            end_user_session(); // password changed or reset elsewhere: this session ends
+            flash('notice', 'login.password_changed_elsewhere');
         }
     }
     $cache = ['loaded' => true, 'user' => $user];
     return $user;
+}
+
+/**
+ * True if the password was changed after this session signed in, so the
+ * session must end. $changedAt is users.password_changed_at (UTC, or null);
+ * the session's reference time is the password change made in this session
+ * ('password_at'), else the login time. Pure function, so it is testable.
+ */
+function password_changed_since_login(?string $changedAt, array $session): bool
+{
+    if ($changedAt === null) {
+        return false;
+    }
+    $changed = strtotime($changedAt . ' UTC');
+    $since = $session['password_at'] ?? $session['login_at'] ?? null;
+    return $changed !== false && (!is_int($since) || $changed > $since);
 }
 
 /** Per-request cache for current_user() (static, by reference). */
@@ -488,7 +510,7 @@ function attempt_login(mixed $emailInput, mixed $passwordInput): string
     }
 
     if (password_needs_rehash((string) $user['password_hash'], PASSWORD_DEFAULT)) {
-        Users::setPassword($user['id'], password_hash($password, PASSWORD_DEFAULT));
+        Users::rehashPassword($user['id'], password_hash($password, PASSWORD_DEFAULT));
     }
     LoginAttempts::clear(['pair' => $keys['pair'], 'account' => $keys['account']]);
     Users::touchLogin($user['id']);

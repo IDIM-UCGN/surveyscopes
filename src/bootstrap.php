@@ -28,9 +28,12 @@ require __DIR__ . '/content.php';
 require __DIR__ . '/repositories/Members.php';
 require __DIR__ . '/repositories/Users.php';
 require __DIR__ . '/repositories/LoginAttempts.php';
+require __DIR__ . '/repositories/PasswordResets.php';
+require __DIR__ . '/repositories/Settings.php';
 require __DIR__ . '/auth.php'; // no session here: only login and account pages start one
 require __DIR__ . '/csrf.php';
 require __DIR__ . '/mail.php';
+require __DIR__ . '/account.php';
 
 $GLOBALS['ss_config'] = load_config(SS_ROOT . '/config');
 date_default_timezone_set((string) config('timezone', 'UTC'));

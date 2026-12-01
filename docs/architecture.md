@@ -62,6 +62,7 @@ src/                      # PHP code, never web-accessible
   csrf.php                # CSRF tokens
   setup.php               # creating/recovering admins (setup page, tools/create-admin.php)
   mail.php                # send_mail(): PHP mail() or, for development, a log transport
+  account.php             # password change and reset, trusted site address for e-mail links
   i18n.php                # language detection, translation helpers
   view.php                # escaping, layout rendering, minimal markup renderer
   migrate.php             # automatic schema migrations

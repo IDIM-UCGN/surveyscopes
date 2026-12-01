@@ -8,11 +8,11 @@ declare(strict_types=1);
  * the instance seed from config is used read-only.
  */
 
-/** All settings as key => decoded value. */
-function settings_all(): array
+/** All settings as key => decoded value; $reload re-reads them (after a change). */
+function settings_all(bool $reload = false): array
 {
     static $cache = null;
-    if (is_array($cache)) {
+    if (is_array($cache) && !$reload) {
         return $cache;
     }
     $cache = (array) config('seed.settings', []);

@@ -16,7 +16,7 @@ $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 $page = ['pageTitle' => tr('setup.title'), 'noIndex' => true, 'noFollow' => true];
 
 if (!auth_available()) {
-    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '']);
+    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '', 'displayName' => '']);
     exit;
 }
 
@@ -28,9 +28,12 @@ if ($isPost) {
         $_POST['token'] ?? null,
         $_POST['email'] ?? null,
         $_POST['password'] ?? null,
-        $_POST['password_repeat'] ?? null
+        $_POST['password_repeat'] ?? null,
+        null,
+        $_POST['display_name'] ?? null
     );
     if ($result === 'done') {
+        remember_base_url(); // only someone with the setup token gets here
         session_regenerate_id(true);
         flash('notice', 'setup.done');
         header('Location: ' . url('login'), true, 303);
@@ -41,15 +44,21 @@ if ($isPost) {
     if (is_string($email) && strlen($email) <= SS_EMAIL_MAX_BYTES) {
         flash('email', $email); // never the token or a password
     }
+    $name = $_POST['display_name'] ?? null;
+    if (is_string($name) && strlen($name) <= 1020) {
+        flash('display_name', $name);
+    }
     header('Location: ' . url('setup'), true, 303);
     exit;
 }
 
 $error = take_flash('error');
 $email = take_flash('email');
+$name = take_flash('display_name');
 
 render('setup', $page + [
     'unavailable' => false,
     'error' => is_string($error) ? $error : null,
     'email' => is_string($email) ? $email : '',
+    'displayName' => is_string($name) ? $name : '',
 ]);

@@ -55,15 +55,43 @@ function mail_transport(): ?string
     return null;
 }
 
-/** The sender address from config mail.from, or null if it is missing or not a valid address. */
+/**
+ * The sender address: the admin setting mail_from (preferences page) if it is
+ * a valid address, else config mail.from; null if neither is usable.
+ */
 function mail_from(): ?string
 {
+    $setting = setting('mail_from');
+    if (is_string($setting) && $setting !== '') {
+        $valid = Members::validEmail($setting);
+        if ($valid !== null) {
+            return $valid;
+        }
+        mail_log_once('setting mail_from is not a valid address, falling back to config mail.from');
+    }
     $from = config('mail.from');
     $valid = is_string($from) ? Members::validEmail($from) : null;
     if ($valid === null) {
-        mail_log_once('config mail.from is missing or not a valid address, nothing will be sent');
+        mail_log_once('no valid sender address (preferences or config mail.from), nothing will be sent');
     }
     return $valid;
+}
+
+/**
+ * From header value: the site name as display name (always MIME-encoded, so
+ * no character of it can change the header's structure) and the address.
+ * Control and invisible characters are removed; the name is cut to 45 bytes
+ * so the encoded word stays within the 75 characters RFC 2047 allows.
+ */
+function mail_from_header(string $address, string $name): string
+{
+    $clean = preg_replace('/[\p{Cc}\p{Cf}\s]+/u', ' ', $name);
+    $clean = is_string($clean) ? trim($clean) : '';
+    if ($clean === '') {
+        return $address;
+    }
+    $cut = mb_strcut($clean, 0, 45, 'UTF-8');
+    return '=?UTF-8?B?' . base64_encode($cut) . '?= <' . $address . '>';
 }
 
 /**
@@ -126,7 +154,7 @@ function mail_compose(string $to, string $subject, string $body, ?int $time = nu
         'from' => $from,
         'subject' => $encodedSubject,
         'headers' => [
-            'From' => $from,
+            'From' => mail_from_header($from, site_name()),
             'To' => $recipient,
             'Subject' => $encodedSubject,
             'Date' => gmdate('r', $time ?? time()),

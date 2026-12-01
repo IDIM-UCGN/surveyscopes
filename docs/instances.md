@@ -58,20 +58,38 @@ not used stays there and valid for 24 hours: delete it if you no longer need it.
 
 The application sends plain-text e-mail (for example to verify an address)
 with PHP's own `mail()`, so the server needs a working mail setup (a local
-mail transfer agent, or an SMTP server in `php.ini` on Windows). Set the
-sender in `config/instance.php` or `config/local.php`:
+mail transfer agent, or an SMTP server in `php.ini` on Windows). An admin
+sets the sender address and the site name (used as the sender name) under
+**Dashboard → Preferences**, and can send a test e-mail there. Without a
+sender in the preferences, `mail.from` from `config/instance.php` or
+`config/local.php` is used:
 
 ```php
 return ['mail' => ['from' => 'noreply@your-domain.example']];
 ```
 
-Without a valid `mail.from` nothing is sent. Use an address on your own
+Without a valid sender address nothing is sent. Use an address on your own
 domain and set up SPF and DKIM for it, or messages may end up in spam. The
 optional `mail.envelope_from` sets the bounce address (ignored on Windows).
 
 For development, `'mail' => ['transport' => 'log']` in `config/local.php`
 writes every message as an `.eml` file to `data/mail/` instead of sending it.
 Never use it in production: the files can contain live links.
+
+## Password reset and the site address
+
+Members can reset a forgotten password by e-mail (`/<lang>/password-forgot`);
+the link is valid for `auth.reset_link_minutes` (60) and works once. Signed-in
+members change their password under `/<lang>/password-change`; either way,
+their other sessions are signed out.
+
+Links in e-mails need the site's own address. It is **never taken from the
+request**, because a forged `Host` header could otherwise put a foreign
+address into a reset link. Instead it is remembered automatically when an
+admin signs in or completes setup (the hidden setting `_base_url`). Setting
+`base_url` in `config/instance.php` overrides it; that is useful when the
+site is reachable under several names. Until either is known, reset e-mails
+are not sent (the page still shows its neutral message).
 
 ## Instance repository (reference implementation)
 

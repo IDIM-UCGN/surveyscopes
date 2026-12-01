@@ -57,6 +57,10 @@ return [
         'max_attempts_ip' => 30,
         'max_attempts_setup' => 10,
         'setup_token_max_age_hours' => 24,
+        // password reset: requests per IP and per address within window_minutes,
+        // and how long a reset link stays valid
+        'max_attempts_reset' => 5,
+        'reset_link_minutes' => 60,
     ],
 
     /*

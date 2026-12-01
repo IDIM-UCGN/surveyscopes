@@ -16,6 +16,7 @@ $next = safe_next_path($isPost ? ($_POST['next'] ?? null) : ($_GET['next'] ?? nu
  */
 $landing = static function (array $user) use ($next): string {
     if (user_is_admin($user)) {
+        remember_base_url(); // the site address for links in e-mails (see trusted_base_url())
         return $next ?? url('admin');
     }
     flash('notice', 'login.no_admin_access');

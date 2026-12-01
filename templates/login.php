@@ -31,7 +31,11 @@ declare(strict_types=1);
                     <input class="form-control" type="password" id="login-password" name="password" maxlength="72" autocomplete="current-password" required<?php if ($email !== ''): ?> autofocus<?php endif; ?>>
                 </div>
                 <button class="btn btn-primary" type="submit"><?= t('login.submit') ?></button>
+                <a class="ms-3" href="<?= e(url('password-forgot')) ?>"><?= t('login.forgot') ?></a>
             </form>
+            <hr class="my-4">
+            <p class="mb-2"><?= t('login.no_account') ?></p>
+            <a class="btn btn-outline-secondary" href="<?= e(url('register')) ?>"><?= t('login.register') ?></a>
 <?php endif; ?>
         </div>
     </div>

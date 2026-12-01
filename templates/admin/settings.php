@@ -1,0 +1,51 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * @var string $siteName @var string $mailFrom (admin setting, '' = none)
+ * @var string $configFrom (config mail.from) @var ?string $effectiveFrom
+ * @var ?string $error @var ?string $notice
+ */
+?>
+<main class="container py-5">
+    <div class="row">
+        <div class="col-lg-8">
+            <h1 class="display-6 fw-bold mb-4"><?= t('settings.title') ?></h1>
+<?php if ($notice !== null): ?>
+            <div class="alert alert-success" role="status"><?= t($notice) ?></div>
+<?php endif; ?>
+<?php if ($error !== null): ?>
+            <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
+<?php endif; ?>
+            <form method="post" action="<?= e(url('admin/settings')) ?>" class="mb-5">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="save">
+                <div class="mb-3">
+                    <label class="form-label" for="settings-site-name"><?= t('settings.site_name') ?></label>
+                    <input class="form-control" type="text" id="settings-site-name" name="site_name" value="<?= e($siteName) ?>" maxlength="100" required>
+                    <div class="form-text"><?= t('settings.site_name_help') ?></div>
+                </div>
+                <div class="mb-4">
+                    <label class="form-label" for="settings-mail-from"><?= t('settings.mail_from') ?></label>
+                    <input class="form-control" type="email" id="settings-mail-from" name="mail_from" value="<?= e($mailFrom) ?>" maxlength="254" placeholder="<?= e($configFrom) ?>">
+                    <div class="form-text"><?= t('settings.mail_from_help') ?></div>
+                </div>
+                <button class="btn btn-primary" type="submit"><?= t('settings.save') ?></button>
+                <a class="ms-3" href="<?= e(url('admin')) ?>"><?= t('change.back') ?></a>
+            </form>
+
+            <h2 class="h5"><?= t('settings.test_title') ?></h2>
+<?php if ($effectiveFrom !== null): ?>
+            <p><?= t('settings.test_intro', ['{from}' => $effectiveFrom]) ?></p>
+<?php else: ?>
+            <p><?= t('settings.no_sender') ?></p>
+<?php endif; ?>
+            <form method="post" action="<?= e(url('admin/settings')) ?>">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="test_mail">
+                <button class="btn btn-outline-secondary" type="submit"<?= $effectiveFrom === null ? ' disabled' : '' ?>><?= t('settings.test_submit') ?></button>
+            </form>
+        </div>
+    </div>
+</main>
