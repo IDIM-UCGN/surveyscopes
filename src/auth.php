@@ -24,6 +24,9 @@ const SS_AUTH_DEFAULTS = [
     'setup_token_max_age_hours' => 24,
     'max_attempts_reset' => 5,
     'reset_link_minutes' => 60,
+    'max_attempts_register' => 5,
+    'max_attempts_register_ip' => 30,
+    'register_link_hours' => 24,
 ];
 
 const SS_EMAIL_MAX_BYTES = 254;

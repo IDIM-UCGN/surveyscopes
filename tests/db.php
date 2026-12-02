@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 /*
  * Database tests (MySQL). Included by tests/run.php only with SS_TEST_DB=1.
- * They EMPTY members, users and login_attempts first.
+ * They EMPTY members, users, login_attempts and registration_tokens first.
  */
 
 run_migrations(db());
-foreach (['login_attempts', 'users', 'members'] as $table) {
+foreach (['registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 set_config('app_key', str_repeat('t', 32));
@@ -322,27 +322,130 @@ test('Settings: set, read, delete; mail_from from preferences', function (): voi
     $GLOBALS['ss_config']['mail'] = $before;
 });
 
-test('remember_base_url and trusted_base_url', function (): void {
-    $saved = [$_SERVER, $GLOBALS['ss_config']['base_url'] ?? ''];
-    Settings::delete('_base_url');
-    set_config('base_url', '');
-    same(null, trusted_base_url(), 'nothing known yet');
+test('trusted_base_url ignores the settings table completely', function (): void {
+    $saved = [$_SERVER, $GLOBALS['ss_config']['base_url'] ?? null];
+    set_config('base_url', null);
     $_SERVER['HTTP_HOST'] = 'surveys.example.org';
     $_SERVER['HTTPS'] = 'on';
-    remember_base_url();
-    same('https://surveys.example.org', trusted_base_url(), 'remembered from an admin request');
-    $_SERVER['HTTP_HOST'] = 'evil.example/x';
-    remember_base_url();
-    same('https://surveys.example.org', trusted_base_url(), 'malformed Host ignored');
-    set_config('base_url', 'https://config.example.org');
-    $_SERVER['HTTP_HOST'] = 'other.example.org';
-    remember_base_url();
-    same('https://config.example.org', trusted_base_url(), 'config wins');
-    same('https://surveys.example.org', setting('_base_url'), 'nothing remembered while config is set');
-    Settings::delete('_base_url');
+    foreach (['base_url', '_base_url'] as $key) {
+        Settings::set($key, 'https://stored.example.org');
+        same(null, trusted_base_url(), 'a valid ' . $key . ' row is not used');
+        same(null, mail_link_base('test'), 'and a mailed link is refused: ' . $key);
+        Settings::delete($key);
+    }
+    Settings::set('base_url', 'https://stored.example.org');
+    set_config('base_url', 'https://config.example.org/');
+    same('https://config.example.org', trusted_base_url(), 'config is used, the row is irrelevant');
+    set_config('base_url', 'https://config.example.org/path');
+    same(null, trusted_base_url(), 'a broken config value does not fall back to the row');
+    Settings::delete('base_url');
     [$_SERVER, $GLOBALS['ss_config']['base_url']] = $saved;
 });
 
+test('setup_run saves no site address', function (): void {
+    $saved = $GLOBALS['ss_config']['base_url'] ?? null;
+    set_config('base_url', null);
+    Settings::delete('base_url');
+    same(6, (new ReflectionFunction('setup_run'))->getNumberOfParameters(), 'setup_run has no site address parameter');
+    $path = sys_get_temp_dir() . '/ss-setup-base-' . bin2hex(random_bytes(4));
+    $token = str_repeat('Bu', 20);
+    file_put_contents($path, $token . "\n");
+    $_SERVER['HTTP_HOST'] = 'surveys.example.org';
+    same('done', setup_run($token, 'base1@example.org', SS_TEST_PASSWORD, SS_TEST_PASSWORD, $path), 'setup works without any site address');
+    unset($_SERVER['HTTP_HOST']);
+    same(null, setting('base_url'), 'nothing saved for base_url');
+    same(null, setting('_base_url'), 'nothing remembered either');
+    @unlink($path);
+    $GLOBALS['ss_config']['base_url'] = $saved;
+});
+
+/** Render a template inside the layout and return the HTML (the runner buffers output). */
+function test_render(string $template, array $vars): string
+{
+    ob_start();
+    try {
+        render($template, $vars + ['pageTitle' => 'Test', 'noIndex' => true, 'noFollow' => true]);
+    } finally {
+        $html = (string) ob_get_clean();
+    }
+    return $html;
+}
+
+test('preferences page: the site address is a read-only status (set, not configured, invalid)', function (): void {
+    set_locale('en');
+    $vars = ['siteName' => 'Test', 'mailFrom' => '', 'configFrom' => '', 'effectiveFrom' => null, 'error' => null, 'notice' => null];
+    $set = test_render('admin/settings', $vars + ['baseUrl' => 'https://www.example.org', 'baseUrlInvalid' => false]);
+    ok(str_contains($set, '<code id="settings-base-url">https://www.example.org</code>'), 'the configured value is shown');
+    ok(str_contains($set, 'cannot be changed here'), 'with the note that it is not editable');
+    ok(!str_contains($set, 'Not configured'), 'no warning when it is set');
+
+    $unset = test_render('admin/settings', $vars + ['baseUrl' => null, 'baseUrlInvalid' => false]);
+    ok(str_contains($unset, 'id="settings-base-url"') && str_contains($unset, 'Not configured: set base_url in your config file'), 'the warning is shown when it is not configured');
+    ok(str_contains($unset, 'alert-warning'), 'as a warning box');
+    ok(!str_contains($unset, '<code id="settings-base-url">'), 'and no value');
+
+    $invalid = test_render('admin/settings', $vars + ['baseUrl' => null, 'baseUrlInvalid' => true]);
+    ok(str_contains($invalid, 'not a valid site address'), 'a broken config value is called invalid');
+
+    foreach ([$set, $unset, $invalid] as $html) {
+        ok(!str_contains($html, 'name="base_url"'), 'no input field for the site address');
+        same(2, substr_count($html, 'name="_csrf"'), 'only the two existing forms (preferences, test mail), none for the site address');
+    }
+});
+
+test('setup page: the detected address is information only', function (): void {
+    set_locale('en');
+    $vars = ['unavailable' => false, 'error' => null, 'email' => '', 'displayName' => ''];
+    $detected = test_render('setup', $vars + ['detectedBaseUrl' => 'http://127.0.0.1:8000', 'configBaseUrl' => null]);
+    ok(str_contains($detected, 'This request came in as http://127.0.0.1:8000'), 'the detected address is shown as text');
+    ok(str_contains($detected, "['base_url' =&gt; 'http://127.0.0.1:8000'];"), 'with the line to add to the config file');
+    ok(str_contains($detected, 'Setup does not save a site address'), 'and the note that setup saves nothing');
+
+    $unknown = test_render('setup', $vars + ['detectedBaseUrl' => null, 'configBaseUrl' => null]);
+    ok(str_contains($unknown, 'could not be detected'), 'no detectable address: instructions only');
+
+    $configured = test_render('setup', $vars + ['detectedBaseUrl' => 'http://127.0.0.1:8000', 'configBaseUrl' => 'https://www.example.org']);
+    ok(str_contains($configured, 'The site address is configured: https://www.example.org'), 'configured: shown as a status');
+    ok(!str_contains($configured, 'This request came in as'), 'and no suggestion');
+
+    foreach ([$detected, $unknown, $configured] as $html) {
+        ok(!str_contains($html, 'name="base_url"'), 'no input field for the site address');
+        same(1, substr_count($html, 'name="_csrf"'), 'the one setup form');
+        ok(!str_contains($html, 'alert-'), 'the note is not an alert box, so it cannot hide an error message');
+    }
+});
+test('links in e-mails fail closed: without a site address nothing is sent and the reason is logged once per request', function (): void {
+    $dir = mail_test_setup();
+    Settings::delete('base_url');
+    Settings::delete('_base_url');
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    test_account('failclosed@example.org');
+    Settings::set('base_url', 'https://admin.example.org'); // a stored value must not count
+    $log = $dir . '/child-errors.log';
+    $mail = ['transport' => 'log', 'from' => 'noreply@example.org', 'envelope_from' => null, 'log_dir' => $dir];
+    // A separate PHP process is one "request": the once-per-request memory of the log starts empty there.
+    $code = '$_SERVER["REQUEST_URI"] = "/"; $_SERVER["REMOTE_ADDR"] = "192.0.2.77"; $_SERVER["HTTP_HOST"] = "evil.example"; require ' . var_export(SS_ROOT . '/src/bootstrap.php', true)
+        . '; $GLOBALS["ss_config"]["base_url"] = ""; $GLOBALS["ss_config"]["app_key"] = str_repeat("t", 32); $GLOBALS["ss_config"]["mail"] = ' . var_export($mail, true)
+        . '; echo json_encode([password_reset_request("failclosed@example.org"), password_reset_request("failclosed@example.org"), trusted_base_url(), registration_request("Fail Closed", "failclosed2@example.org", "en"), registration_request("Fail Closed", "failclosed2@example.org", "en")]);';
+    $process = proc_open([PHP_BINARY, '-d', 'error_log=' . $log, '-r', $code], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $stdout = stream_get_contents($pipes[1]);
+    stream_get_contents($pipes[2]);
+    same(0, proc_close($process), 'the child process ended cleanly');
+    same(['sent', 'sent', null, 'sent', 'sent'], json_decode($stdout, true), 'neutral answers, and no site address from the (hostile) Host header');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM registration_tokens')->fetchColumn(), 'registration created no token');
+    same(null, Members::findByEmail('failclosed2@example.org'), 'and no member');
+    same([], mail_test_files($dir), 'no mail was written');
+    $lines = is_file($log) ? (array) file($log, FILE_IGNORE_NEW_LINES) : [];
+    $reset = array_values(array_filter($lines, static fn (string $l): bool => str_contains($l, 'password reset: no site address')));
+    same(1, count($reset), 'the reset problem is logged once for two requests');
+    ok(str_contains($reset[0] ?? '', 'nothing was sent'), 'the log line says that nothing was sent');
+    ok(str_contains($reset[0] ?? '', 'config/local.php'), 'and where to fix it: the config file');
+    ok(!str_contains(implode("\n", $lines), 'failclosed@example.org'), 'no e-mail address in the log');
+    $registration = array_filter($lines, static fn (string $l): bool => str_contains($l, 'registration: no site address'));
+    same(1, count($registration), 'registration gets its own line, also once for two requests');
+    Settings::delete('base_url');
+    mail_test_cleanup($dir);
+});
 test('password reset: request, mail, single use, new password', function (): void {
     set_locale('en'); // pages call page() first; the CLI has no language loaded otherwise
     $dir = mail_test_setup();
@@ -393,6 +496,7 @@ test('password reset: request, mail, single use, new password', function (): voi
 
     // No trusted site address: no mail
     set_config('base_url', '');
+    Settings::delete('base_url');
     Settings::delete('_base_url');
     db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
     same('sent', password_reset_request('reset@example.org'), 'no site address: same answer');
@@ -446,15 +550,282 @@ test('provision_admin with a display name', function (): void {
 });
 
 test('migrations: a half-applied migration is completed on the next run', function (): void {
-    // MySQL cannot roll back DDL: simulate 0003 applied but not recorded.
-    db()->exec("DELETE FROM schema_migrations WHERE version = '0003_password_resets'");
+    // MySQL cannot roll back DDL: simulate 0003 and 0004 applied but not recorded. They are
+    // re-applied together, in order, so the check constraint ends in the form of the newest one.
+    db()->exec("DELETE FROM schema_migrations WHERE version IN ('0003_password_resets', '0004_registration')");
     run_migrations(db());
-    same('1', (string) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version = '0003_password_resets'")->fetchColumn(), 'recorded again');
+    same('2', (string) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version IN ('0003_password_resets', '0004_registration')")->fetchColumn(), 'recorded again');
     $check = db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS
         WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'chk_login_attempts_type'")->fetchColumn();
     same('1', (string) $check, 'check constraint present');
     LoginAttempts::record(['reset' => str_repeat('a', 64)]);
-    ok(true, 'key type reset accepted');
-    db()->exec("DELETE FROM login_attempts WHERE key_type = 'reset'");
+    LoginAttempts::record(['register' => str_repeat('b', 64)]);
+    ok(true, 'key types reset and register accepted');
+    db()->exec("DELETE FROM login_attempts WHERE key_type IN ('reset', 'register')");
+    same('1', (string) db()->query("SHOW TABLES LIKE 'registration_tokens'")->rowCount(), 'registration_tokens exists');
     throws(PDOException::class, fn () => migration_exec(db(), 'test', 'SELECT * FROM no_such_table_xyz'), 'other errors still fail');
+});
+
+/* ------------------------------------------------------------ registration */
+
+/** Registration test setup: log transport in a temp dir, a trusted site address, a clean throttle and token state. */
+function reg_setup(): string
+{
+    set_locale('en');
+    $dir = mail_test_setup();
+    set_config('base_url', 'https://surveys.example.org');
+    set_config('app_key', str_repeat('t', 32));
+    $GLOBALS['ss_config']['auth'] = [];
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'register'");
+    db()->exec('DELETE FROM registration_tokens');
+    $_SERVER['REMOTE_ADDR'] = '192.0.2.10';
+    return $dir;
+}
+
+function reg_cleanup(string $dir): void
+{
+    mail_test_cleanup($dir);
+    set_config('base_url', null);
+    $GLOBALS['ss_config']['auth'] = [];
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'register'");
+}
+
+/** Read and remove the mails in $dir. Returns [token or null, headers, text] of the single mail, or [null, [], ''] if there is not exactly one. */
+function test_take_register_mail(string $dir): array
+{
+    $files = mail_test_files($dir);
+    $result = [null, [], ''];
+    if (count($files) === 1) {
+        [$headers, $text] = mail_test_parse((string) file_get_contents($files[0]));
+        $token = preg_match('#https://surveys\.example\.org/en/register-confirm\?token=([0-9a-f]{64})#', $text, $m) === 1 ? $m[1] : null;
+        $result = [$token, $headers, $text];
+    }
+    foreach ($files as $file) {
+        unlink($file);
+    }
+    return $result;
+}
+
+test('registration: an unknown address gets a link; only the hash and the cleaned name are stored', function (): void {
+    $dir = reg_setup();
+    same('sent', registration_request('  Ada   Lovelace ', ' Ada@Example.org ', 'en'), 'result');
+    [$token, $headers, $text] = test_take_register_mail($dir);
+    ok($token !== null, 'the mail contains a link with a 64-hex token on the trusted site address');
+    same('ada@example.org', $headers['To'] ?? null, 'sent to the normalised address');
+    ok(str_contains($text, 'within 24 hours'), 'the mail states the validity');
+
+    $rows = db()->query('SELECT email, token_hash, display_name, used_at, expires_at FROM registration_tokens')->fetchAll();
+    same(1, count($rows), 'one open link');
+    same('ada@example.org', $rows[0]['email'] ?? null, 'address stored normalised');
+    same(hash('sha256', (string) $token), $rows[0]['token_hash'] ?? null, 'only the hash is stored');
+    same('Ada Lovelace', $rows[0]['display_name'] ?? null, 'the entered name, cleaned');
+    ok(array_key_exists('used_at', $rows[0]) && $rows[0]['used_at'] === null, 'unused');
+    $age = strtotime($rows[0]['expires_at'] . ' UTC') - time();
+    ok($age > 24 * 3600 - 120 && $age <= 24 * 3600, 'expires in 24 hours');
+    ok(!str_contains((string) json_encode(db()->query('SELECT * FROM registration_tokens')->fetchAll()), (string) $token), 'the raw token is nowhere in the table');
+    same(null, Members::findByEmail('ada@example.org'), 'no member is created by the request');
+    reg_cleanup($dir);
+});
+
+test('registration: every valid address gets the same answer', function (): void {
+    $dir = reg_setup();
+    Members::create('pending@example.org', false, null);
+    test_account('registered@example.org');
+    $disabledId = Members::create('disabled@example.org', false, null);
+    Members::setStatus($disabledId, 'disabled');
+
+    $results = [];
+    $mails = [];
+    foreach (['unknown@example.org', 'pending@example.org', 'registered@example.org', 'disabled@example.org'] as $address) {
+        $results[$address] = registration_request('Test Person', $address, 'en');
+        $mails[$address] = test_take_register_mail($dir);
+    }
+    same(['sent'], array_values(array_unique($results)), 'one and the same answer for all four');
+    ok($mails['unknown@example.org'][0] !== null, 'unknown: a link');
+    ok($mails['pending@example.org'][0] !== null, 'member without an account: a link');
+    same(null, $mails['registered@example.org'][0], 'registered: no link');
+    ok(str_contains($mails['registered@example.org'][2], 'https://surveys.example.org/en/login'), 'registered: a mail that points to the login page');
+    same([], $mails['disabled@example.org'][1], 'disabled: no mail at all');
+    same(['pending@example.org', 'unknown@example.org'], db()->query('SELECT email FROM registration_tokens ORDER BY email')->fetchAll(PDO::FETCH_COLUMN), 'tokens only for the first two');
+    reg_cleanup($dir);
+});
+
+test('registration: validation, throttling, a newer link replaces the older one', function (): void {
+    $dir = reg_setup();
+    foreach (['', 'nope', 'änna@example.org', "a@example.org\r\nBcc: x@example.org", str_repeat('a', 250) . '@example.org'] as $bad) {
+        same('invalid_email', registration_request('Test Person', $bad, 'en'), 'invalid address: ' . json_encode(substr($bad, 0, 30)));
+    }
+    foreach (['', '   ', "\0\x01", str_repeat('n', 256), "bad \xff utf8"] as $bad) {
+        same('invalid_name', registration_request($bad, 'name@example.org', 'en'), 'invalid name: ' . json_encode(substr($bad, 0, 20)));
+    }
+    same([], mail_test_files($dir), 'nothing sent for invalid input');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM registration_tokens')->fetchColumn(), 'no token stored');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM login_attempts WHERE key_type = 'register'")->fetchColumn(), 'invalid input does not count against the limits');
+
+    // a newer link replaces the older one
+    registration_request('Test Person', 'again@example.org', 'en');
+    [$first] = test_take_register_mail($dir);
+    registration_request('Test Person', 'again@example.org', 'en');
+    [$second] = test_take_register_mail($dir);
+    ok($first !== null && $second !== null && $first !== $second, 'a new token');
+    same(null, registration_check_token((string) $first), 'the older link no longer works');
+    ok(registration_check_token((string) $second) !== null, 'the newest link works');
+    same(1, (int) db()->query("SELECT COUNT(*) FROM registration_tokens WHERE email = 'again@example.org'")->fetchColumn(), 'one open link per address');
+
+    // per address: 5 requests per window (2 already counted for again@), then "throttled"
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'register'");
+    for ($i = 1; $i <= 5; $i++) {
+        same('sent', registration_request('Test Person', 'limit@example.org', 'en'), 'request ' . $i);
+    }
+    $before = count(mail_test_files($dir));
+    same('throttled', registration_request('Test Person', 'limit@example.org', 'en'), 'sixth request for one address');
+    same($before, count(mail_test_files($dir)), 'sends nothing');
+    same('sent', registration_request('Test Person', 'other@example.org', 'en'), 'other addresses are not affected');
+
+    // per client address: its own, higher limit
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'register'");
+    set_config('auth.max_attempts_register_ip', 3);
+    for ($i = 1; $i <= 3; $i++) {
+        same('sent', registration_request('Test Person', 'ip' . $i . '@example.org', 'en'), 'client request ' . $i);
+    }
+    same('throttled', registration_request('Test Person', 'ip4@example.org', 'en'), 'fourth request from one client');
+    $_SERVER['REMOTE_ADDR'] = '192.0.2.99';
+    same('sent', registration_request('Test Person', 'ip5@example.org', 'en'), 'another client is not affected');
+    $_SERVER['REMOTE_ADDR'] = '192.0.2.10';
+    reg_cleanup($dir);
+});
+
+test('registration: without a trusted site address no token is created and nothing is sent', function (): void {
+    $dir = reg_setup();
+    foreach ([null, '', 'https://surveys.example.org/path'] as $base) {
+        set_config('base_url', $base);
+        same('sent', registration_request('Test Person', 'nobase@example.org', 'en'), 'neutral answer for base_url ' . json_encode($base));
+    }
+    $_SERVER['HTTP_HOST'] = 'evil.example';
+    same('sent', registration_request('Test Person', 'nobase@example.org', 'en'), 'a Host header does not stand in for base_url');
+    unset($_SERVER['HTTP_HOST']);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM registration_tokens')->fetchColumn(), 'no token rows');
+    same([], mail_test_files($dir), 'no mail');
+    same(null, Members::findByEmail('nobase@example.org'), 'no member');
+
+    set_config('base_url', 'https://surveys.example.org');
+    set_config('app_key', null);
+    same('unavailable', registration_request('Test Person', 'nokey@example.org', 'en'), 'no app_key: unavailable');
+    set_config('app_key', str_repeat('t', 32));
+    reg_cleanup($dir);
+});
+
+test('registration: a mail that could not be sent leaves no open link', function (): void {
+    $dir = reg_setup();
+    set_config('mail.from', null); // send_mail() fails closed without a sender
+    same('sent', registration_request('Test Person', 'nomail@example.org', 'en'), 'neutral answer');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM registration_tokens')->fetchColumn(), 'the link was removed again');
+    reg_cleanup($dir);
+});
+
+test('registration: checking a link does not use it up; unknown, expired and used links look alike', function (): void {
+    $dir = reg_setup();
+    registration_request('Check Person', 'check@example.org', 'en');
+    [$token] = test_take_register_mail($dir);
+    $row = registration_check_token((string) $token);
+    same(['check@example.org', 'Check Person'], [$row['email'] ?? null, $row['display_name'] ?? null], 'valid link');
+    ok(registration_check_token((string) $token) !== null, 'checking twice (mail scanners) does not use it up');
+    same(null, registration_check_token(str_repeat('0', 64)), 'wrong token');
+    db()->exec("UPDATE registration_tokens SET expires_at = '2000-01-01 00:00:00'");
+    same(null, registration_check_token((string) $token), 'expired');
+    db()->exec("UPDATE registration_tokens SET expires_at = '2999-01-01 00:00:00', used_at = '2000-01-01 00:00:00'");
+    same(null, registration_check_token((string) $token), 'used');
+    reg_cleanup($dir);
+});
+
+test('registration: completing creates a member without flags and the account', function (): void {
+    $dir = reg_setup();
+    registration_request('Fresh Person', 'fresh@example.org', 'en');
+    [$token] = test_take_register_mail($dir);
+    $id = (int) registration_check_token((string) $token)['id'];
+
+    same('mismatch', registration_complete($id, 'correct horse battery', 'correct horse batterX'), 'mismatch');
+    same('too_short', registration_complete($id, 'short', 'short'), 'too short');
+    same('too_long', registration_complete($id, str_repeat('a', 73), str_repeat('a', 73)), 'too long');
+    same('invalid', registration_complete($id, "valid but \0 nul", "valid but \0 nul"), 'invalid');
+    same(null, Members::findByEmail('fresh@example.org'), 'rejected passwords change nothing');
+    ok(registration_check_token((string) $token) !== null, 'and the link stays usable');
+
+    same('done', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'done');
+    $m = Members::findByEmail('fresh@example.org');
+    ok($m !== null, 'member created');
+    same('Fresh Person', $m['display_name'] ?? null, 'with the entered name');
+    same([false, false, 'active'], [$m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null, $m['status'] ?? null], 'no flags, default status');
+    ok(($m['claimed_at'] ?? null) !== null, 'claimed_at set');
+    ok(is_array($m) && array_key_exists('created_by', $m) && $m['created_by'] === null, 'created_by empty');
+    $user = Users::findByEmail('fresh@example.org');
+    ok($user !== null && password_verify(SS_TEST_PASSWORD, (string) $user['password_hash']), 'account with the chosen password');
+    same(null, registration_check_token((string) $token), 'the link is used up');
+    same('invalid_link', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'the link works once');
+    same('ok', attempt_login('fresh@example.org', SS_TEST_PASSWORD), 'the new account can sign in');
+    logout_user();
+    reg_cleanup($dir);
+});
+
+test('registration: claiming an existing member keeps its flags', function (): void {
+    $dir = reg_setup();
+    $admin = Members::create('pending.admin@example.org', true, null, 'Pat Pending', true);
+    registration_request('Someone Else', 'Pending.Admin@example.org', 'en');
+    [$token] = test_take_register_mail($dir);
+    same('done', registration_complete((int) registration_check_token((string) $token)['id'], SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'done');
+    $m = Members::findByEmail('pending.admin@example.org');
+    same($admin, $m['id'] ?? null, 'the same member row');
+    same([true, true, 'active', 'Pat Pending'], [$m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null, $m['status'] ?? null, $m['display_name'] ?? null], 'admin flag, survey permission, status and the existing name are kept');
+    ok(($m['claimed_at'] ?? null) !== null, 'claimed_at set');
+    ok(Users::findByEmail('pending.admin@example.org') !== null, 'account created');
+
+    // a member without a name gets the entered one
+    $plain = Members::create('nameless@example.org', false, null);
+    registration_request('Nora Nameless', 'nameless@example.org', 'en');
+    [$token2] = test_take_register_mail($dir);
+    same('done', registration_complete((int) registration_check_token((string) $token2)['id'], SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'done');
+    $n = Members::findByEmail('nameless@example.org');
+    same([$plain, 'Nora Nameless', false], [$n['id'] ?? null, $n['display_name'] ?? null, $n['is_admin'] ?? null], 'name added, no flags added');
+    reg_cleanup($dir);
+});
+
+test('registration: an account that appeared, or a member disabled, after the mail was sent', function (): void {
+    $dir = reg_setup();
+    registration_request('Late Person', 'late@example.org', 'en');
+    [$token] = test_take_register_mail($dir);
+    $id = (int) registration_check_token((string) $token)['id'];
+    $memberId = Members::create('late@example.org', false, null);
+    Users::create($memberId, password_hash('other password 1', PASSWORD_DEFAULT));
+    Members::markClaimed($memberId);
+    same('invalid_link', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'existing account');
+    ok(password_verify('other password 1', (string) Users::findByEmail('late@example.org')['password_hash']), 'its password is unchanged');
+    same(null, registration_check_token((string) $token), 'the link is used up');
+
+    $off = Members::create('off@example.org', false, null);
+    registration_request('Off Person', 'off@example.org', 'en');
+    [$token2] = test_take_register_mail($dir);
+    $id2 = (int) registration_check_token((string) $token2)['id'];
+    Members::setStatus($off, 'disabled');
+    same('invalid_link', registration_complete($id2, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'disabled member');
+    same(null, Users::findByEmail('off@example.org'), 'no account created');
+    reg_cleanup($dir);
+});
+
+test('registration: a failure while creating the account rolls everything back', function (): void {
+    $dir = reg_setup();
+    registration_request('Rollback Person', 'rollback@example.org', 'en');
+    [$token] = test_take_register_mail($dir);
+    $id = (int) registration_check_token((string) $token)['id'];
+    // Make the last step fail: with the users table out of the way the INSERT throws after the member row was created.
+    db()->exec('RENAME TABLE users TO users_hidden');
+    try {
+        throws(PDOException::class, fn () => registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'the failure is reported');
+    } finally {
+        db()->exec('RENAME TABLE users_hidden TO users');
+    }
+    same(null, Members::findByEmail('rollback@example.org'), 'no member left behind');
+    same(false, db()->inTransaction(), 'no open transaction');
+    ok(registration_check_token((string) $token) !== null, 'the link is still usable');
+    same('done', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'and works afterwards');
+    reg_cleanup($dir);
 });

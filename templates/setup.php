@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
-/** @var bool $unavailable @var ?string $error @var string $email @var string $displayName */
+/**
+ * @var bool $unavailable @var ?string $error @var string $email @var string $displayName
+ * @var ?string $detectedBaseUrl (from this request, information only) @var ?string $configBaseUrl (config base_url)
+ */
 ?>
 <main class="container py-5">
     <div class="row justify-content-center">
@@ -12,6 +15,16 @@ declare(strict_types=1);
             <div class="alert alert-warning" role="alert"><?= t('setup.unavailable') ?></div>
 <?php else: ?>
             <p class="mb-4"><?= t('setup.intro') ?></p>
+<?php if ($configBaseUrl !== null): ?>
+            <div class="card card-body bg-light mb-4" role="note"><?= t('setup.base_url_configured', ['{address}' => $configBaseUrl]) ?></div>
+<?php else: ?>
+            <div class="card card-body bg-light mb-4" role="note" id="setup-base-url-info">
+                <?= t($detectedBaseUrl !== null ? 'setup.base_url_detected' : 'setup.base_url_unknown', ['{address}' => (string) $detectedBaseUrl]) ?>
+<?php if ($detectedBaseUrl !== null): ?>
+                <pre class="mb-0 mt-2"><code>&lt;?php return ['base_url' =&gt; '<?= e($detectedBaseUrl) ?>'];</code></pre>
+<?php endif; ?>
+            </div>
+<?php endif; ?>
 <?php if ($error !== null): ?>
             <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>

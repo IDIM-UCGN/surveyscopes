@@ -74,7 +74,10 @@ optional `mail.envelope_from` sets the bounce address (ignored on Windows).
 
 For development, `'mail' => ['transport' => 'log']` in `config/local.php`
 writes every message as an `.eml` file to `data/mail/` instead of sending it.
-Never use it in production: the files can contain live links.
+Never use it in production: the files can contain live links. The files are
+quoted-printable like a real mail, so a link copied from the raw text is broken
+(`=3D`, line breaks); `php tools/show-mail.php` prints the newest one decoded,
+with its links listed.
 
 ## Password reset and the site address
 
@@ -83,13 +86,27 @@ the link is valid for `auth.reset_link_minutes` (60) and works once. Signed-in
 members change their password under `/<lang>/password-change`; either way,
 their other sessions are signed out.
 
-Links in e-mails need the site's own address. It is **never taken from the
-request**, because a forged `Host` header could otherwise put a foreign
-address into a reset link. Instead it is remembered automatically when an
-admin signs in or completes setup (the hidden setting `_base_url`). Setting
-`base_url` in `config/instance.php` overrides it; that is useful when the
-site is reachable under several names. Until either is known, reset e-mails
-are not sent (the page still shows its neutral message).
+Links in e-mails need the site's own address, the **site address**
+(`http(s)://host[:port]`, no path, for example `https://www.example.org`). It
+is **never taken from the request, never remembered from one, and not stored
+in the database or editable on any page**, because a forged `Host` header
+could otherwise put a foreign address into a link. It comes from the
+configuration only, a key that the operator sets per instance in
+`config/instance.php`, `config/secrets.php` or `config/local.php`:
+
+```php
+return ['base_url' => 'https://www.example.org'];
+```
+
+Without a valid `base_url` no e-mail with a link is sent: the pages still show
+their neutral message, the application logs once per request which flow was
+affected, and **Dashboard → Preferences** shows the configured value (read-only)
+or a warning that it is not configured. The setup page shows the address it was
+reached under, as information only, and says what to add to the config file;
+setup itself saves nothing for it. A value that is not a plain site address is
+ignored and logged. The earlier hidden setting `_base_url` and any `base_url`
+row in the settings table are no longer read, so an instance that relied on
+them must set `base_url` in its configuration once.
 
 ## Instance repository (reference implementation)
 
