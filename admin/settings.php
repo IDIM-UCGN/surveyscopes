@@ -64,9 +64,6 @@ render('admin/settings', [
     'mailFrom' => is_string($storedFrom) ? $storedFrom : '',
     'configFrom' => is_string(config('mail.from')) ? (string) config('mail.from') : '',
     'effectiveFrom' => mail_from(),
-    // Read-only: base_url comes from the configuration file only.
-    'baseUrl' => trusted_base_url(),
-    'baseUrlInvalid' => trim((string) (is_string(config('base_url')) ? config('base_url') : '')) !== '' && trusted_base_url() === null,
     'error' => is_string($error) ? $error : null,
     'notice' => is_string($notice) ? $notice : null,
 ]);

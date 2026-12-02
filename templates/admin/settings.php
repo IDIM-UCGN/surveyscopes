@@ -5,7 +5,6 @@ declare(strict_types=1);
 /**
  * @var string $siteName @var string $mailFrom (admin setting, '' = none)
  * @var string $configFrom (config mail.from) @var ?string $effectiveFrom
- * @var ?string $baseUrl (config base_url, read-only) @var bool $baseUrlInvalid
  * @var ?string $error @var ?string $notice
  */
 ?>
@@ -35,14 +34,6 @@ declare(strict_types=1);
                 <button class="btn btn-primary" type="submit"><?= t('settings.save') ?></button>
                 <a class="ms-3" href="<?= e(url('admin')) ?>"><?= t('change.back') ?></a>
             </form>
-
-            <h2 class="h5"><?= t('settings.base_url') ?></h2>
-<?php if ($baseUrl !== null): ?>
-            <p class="mb-1"><code id="settings-base-url"><?= e($baseUrl) ?></code></p>
-            <p class="form-text mb-5"><?= t('settings.base_url_set') ?></p>
-<?php else: ?>
-            <div class="alert alert-warning mb-5" role="alert" id="settings-base-url"><?= t($baseUrlInvalid ? 'settings.base_url_invalid' : 'settings.no_base_url') ?></div>
-<?php endif; ?>
 
             <h2 class="h5"><?= t('settings.test_title') ?></h2>
 <?php if ($effectiveFrom !== null): ?>

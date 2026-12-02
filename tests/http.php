@@ -369,13 +369,8 @@ test('HTTP: setup page exists only while a valid token file exists', function ()
     $origin = 'http://127.0.0.1:' . $GLOBALS['ss_http']['port'];
     Settings::delete('base_url');
     ok(!str_contains($page['body'], 'name="base_url"'), 'the setup form has no site address field');
-    if (trusted_base_url() === null) {
-        ok(str_contains($page['body'], 'This request came in as ' . $origin), 'the detected address is shown as text');
-        ok(str_contains($page['body'], "['base_url' =&gt; '" . $origin . "'];"), 'with the line to add to the config file');
-    } else {
-        ok(str_contains($page['body'], 'The site address is configured:'), 'a configured address is shown as a status');
-    }
-    same(null, settings_all(true)['base_url'] ?? null, 'showing the detected address saves nothing');
+    ok(!str_contains($page['body'], 'base_url') && !str_contains($page['body'], $origin . '<'), 'the site address is not shown on the setup page');
+    same(null, settings_all(true)['base_url'] ?? null, 'the setup page saves no site address');
     $fields = ['_csrf' => $csrf, 'token' => $token, 'email' => 'first@example.org', 'password' => $pw, 'password_repeat' => $pw];
 
     same(400, http_request('POST', '/en/setup', array_diff_key($fields, ['_csrf' => 1]), $jar)['status'], 'POST without CSRF token');
@@ -500,12 +495,7 @@ test('HTTP: admin preferences: site name, sender, test mail; the site address is
     $page = http_request('GET', '/en/admin/settings', [], $jar);
     same(200, $page['status'], 'preferences page');
     ok(!str_contains($page['body'], 'name="base_url"'), 'no input field for the site address');
-    // The test server reads the repository's own config, so the state shown depends on it.
-    if (trusted_base_url() === null) {
-        ok(str_contains($page['body'], 'Not configured: set base_url in your config file'), 'warning: not configured, set base_url in your config file');
-    } else {
-        ok(str_contains($page['body'], '<code id="settings-base-url">' . trusted_base_url() . '</code>'), 'the configured address is shown');
-    }
+    ok(!str_contains($page['body'], 'base_url') && !str_contains($page['body'], 'settings-base-url'), 'the site address is not shown to admins');
 
     $good = ['action' => 'save', 'site_name' => 'Prefs Test Site', 'mail_from' => ''];
     $r = http_request('POST', '/en/admin/settings', ['_csrf' => http_csrf($page['body']), 'mail_from' => 'not-an-address'] + $good, $jar);

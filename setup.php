@@ -16,7 +16,7 @@ $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 $page = ['pageTitle' => tr('setup.title'), 'noIndex' => true, 'noFollow' => true];
 
 if (!auth_available()) {
-    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '', 'displayName' => '', 'detectedBaseUrl' => null, 'configBaseUrl' => null]);
+    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '', 'displayName' => '']);
     exit;
 }
 
@@ -60,7 +60,4 @@ render('setup', $page + [
     'error' => is_string($error) ? $error : null,
     'email' => is_string($email) ? $email : '',
     'displayName' => is_string($name) ? $name : '',
-    // Information only: setup saves no site address (it cannot write to config/).
-    'detectedBaseUrl' => request_origin(),
-    'configBaseUrl' => trusted_base_url(),
 ]);

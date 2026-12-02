@@ -371,49 +371,19 @@ function test_render(string $template, array $vars): string
     return $html;
 }
 
-test('preferences page: the site address is a read-only status (set, not configured, invalid)', function (): void {
+test('the site address is not shown to admins (preferences, setup)', function (): void {
     set_locale('en');
-    $vars = ['siteName' => 'Test', 'mailFrom' => '', 'configFrom' => '', 'effectiveFrom' => null, 'error' => null, 'notice' => null];
-    $set = test_render('admin/settings', $vars + ['baseUrl' => 'https://www.example.org', 'baseUrlInvalid' => false]);
-    ok(str_contains($set, '<code id="settings-base-url">https://www.example.org</code>'), 'the configured value is shown');
-    ok(str_contains($set, 'cannot be changed here'), 'with the note that it is not editable');
-    ok(!str_contains($set, 'Not configured'), 'no warning when it is set');
-
-    $unset = test_render('admin/settings', $vars + ['baseUrl' => null, 'baseUrlInvalid' => false]);
-    ok(str_contains($unset, 'id="settings-base-url"') && str_contains($unset, 'Not configured: set base_url in your config file'), 'the warning is shown when it is not configured');
-    ok(str_contains($unset, 'alert-warning'), 'as a warning box');
-    ok(!str_contains($unset, '<code id="settings-base-url">'), 'and no value');
-
-    $invalid = test_render('admin/settings', $vars + ['baseUrl' => null, 'baseUrlInvalid' => true]);
-    ok(str_contains($invalid, 'not a valid site address'), 'a broken config value is called invalid');
-
-    foreach ([$set, $unset, $invalid] as $html) {
-        ok(!str_contains($html, 'name="base_url"'), 'no input field for the site address');
-        same(2, substr_count($html, 'name="_csrf"'), 'only the two existing forms (preferences, test mail), none for the site address');
+    $prefs = test_render('admin/settings', ['siteName' => 'Test', 'mailFrom' => '', 'configFrom' => '', 'effectiveFrom' => null, 'error' => null, 'notice' => null]);
+    $setup = test_render('setup', ['unavailable' => false, 'error' => null, 'email' => '', 'displayName' => '']);
+    foreach (['preferences' => $prefs, 'setup' => $setup] as $page => $html) {
+        ok(!str_contains($html, 'base_url'), $page . ': base_url not mentioned');
+        ok(!str_contains($html, 'name="base_url"'), $page . ': no input field for the site address');
+        ok(!str_contains(strtolower($html), 'site address'), $page . ': no site address status');
     }
+    same(2, substr_count($prefs, 'name="_csrf"'), 'preferences: only the two forms (preferences, test mail)');
+    same(1, substr_count($setup, 'name="_csrf"'), 'setup: the one setup form');
 });
 
-test('setup page: the detected address is information only', function (): void {
-    set_locale('en');
-    $vars = ['unavailable' => false, 'error' => null, 'email' => '', 'displayName' => ''];
-    $detected = test_render('setup', $vars + ['detectedBaseUrl' => 'http://127.0.0.1:8000', 'configBaseUrl' => null]);
-    ok(str_contains($detected, 'This request came in as http://127.0.0.1:8000'), 'the detected address is shown as text');
-    ok(str_contains($detected, "['base_url' =&gt; 'http://127.0.0.1:8000'];"), 'with the line to add to the config file');
-    ok(str_contains($detected, 'Setup does not save a site address'), 'and the note that setup saves nothing');
-
-    $unknown = test_render('setup', $vars + ['detectedBaseUrl' => null, 'configBaseUrl' => null]);
-    ok(str_contains($unknown, 'could not be detected'), 'no detectable address: instructions only');
-
-    $configured = test_render('setup', $vars + ['detectedBaseUrl' => 'http://127.0.0.1:8000', 'configBaseUrl' => 'https://www.example.org']);
-    ok(str_contains($configured, 'The site address is configured: https://www.example.org'), 'configured: shown as a status');
-    ok(!str_contains($configured, 'This request came in as'), 'and no suggestion');
-
-    foreach ([$detected, $unknown, $configured] as $html) {
-        ok(!str_contains($html, 'name="base_url"'), 'no input field for the site address');
-        same(1, substr_count($html, 'name="_csrf"'), 'the one setup form');
-        ok(!str_contains($html, 'alert-'), 'the note is not an alert box, so it cannot hide an error message');
-    }
-});
 test('links in e-mails fail closed: without a site address nothing is sent and the reason is logged once per request', function (): void {
     $dir = mail_test_setup();
     Settings::delete('base_url');

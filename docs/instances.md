@@ -99,12 +99,11 @@ return ['base_url' => 'https://www.example.org'];
 ```
 
 Without a valid `base_url` no e-mail with a link is sent: the pages still show
-their neutral message, the application logs once per request which flow was
-affected, and **Dashboard → Preferences** shows the configured value (read-only)
-or a warning that it is not configured. The setup page shows the address it was
-reached under, as information only, and says what to add to the config file;
-setup itself saves nothing for it. A value that is not a plain site address is
-ignored and logged. The earlier hidden setting `_base_url` and any `base_url`
+their neutral message and the application logs once per request which flow
+was affected (see `data/logs/surveyscopes.log` on hosts without `error_log()`).
+The site address is operator configuration: it is not shown or editable on any
+admin page, and setup saves nothing for it. A value that is not a plain site
+address is ignored and logged. The earlier hidden setting `_base_url` and any `base_url`
 row in the settings table are no longer read, so an instance that relied on
 them must set `base_url` in its configuration once.
 
