@@ -9,7 +9,7 @@ declare(strict_types=1);
  *   SS_TEST_DB=1 php tests/run.php                      unit tests + database tests
  *   SS_TEST_DB=1 SS_TEST_HTTP=1 php tests/run.php       ... + HTTP tests (tests/http.php)
  *
- * The database tests EMPTY the members, users and login_attempts tables of
+ * The database tests EMPTY the members, users, login_attempts and registration_tokens tables of
  * the configured database. They run only with SS_TEST_DB=1, which must only
  * ever be set for a throw-away test database (as in CI). The HTTP tests start
  * PHP's built-in server on a free port, use the same database, and need an
@@ -118,7 +118,7 @@ if ($withDb) {
     $confirm = getenv('SS_TEST_DB_CONFIRM');
     if (!test_db_allowed($databaseName, $confirm === false ? null : $confirm)) {
         fwrite(STDERR, "REFUSING to run the database tests on the database \"$databaseName\".\n"
-            . "These tests EMPTY the members, users and login_attempts tables, and the name does not\n"
+            . "These tests EMPTY the members, users, login_attempts and registration_tokens tables, and the name does not\n"
             . "look like a test database (it must be \"test\" or end in \"_test\").\n"
             . "Use a separate test database, or, if this one really is throw-away, confirm its exact name:\n"
             . "  SS_TEST_DB=1 SS_TEST_DB_CONFIRM=$databaseName php tests/run.php\n");

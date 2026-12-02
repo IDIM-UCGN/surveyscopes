@@ -524,6 +524,8 @@ test('request_origin', function (): void {
         ["good.example\r\nX: y", '', null],
         ['', '', null],
         ['-bad.example', '', null],
+        ["good.example\n", '', null],
+        ['good.example:99999x', '', null],
     ];
     foreach ($cases as [$host, $https, $expected]) {
         $_SERVER['HTTP_HOST'] = $host;
@@ -534,11 +536,68 @@ test('request_origin', function (): void {
     $_SERVER = $saved;
 });
 
-test('trusted_base_url prefers config base_url', function (): void {
-    $before = $GLOBALS['ss_config']['base_url'] ?? '';
+test('trusted_base_url: config base_url only', function (): void {
+    $before = $GLOBALS['ss_config']['base_url'] ?? null;
+    $saved = $_SERVER;
     set_config('base_url', 'https://surveys.example.org/');
     same('https://surveys.example.org', trusted_base_url(), 'config, trailing slash removed');
+    set_config('base_url', 'HTTPS://Surveys.Example.org:8443');
+    same('https://surveys.example.org:8443', trusted_base_url(), 'config is normalised');
+
+    // Nothing configured: null, whatever the request says (no fallback to the Host header).
+    $_SERVER['HTTP_HOST'] = 'evil.example';
+    $_SERVER['HTTPS'] = 'on';
+    foreach ([null, '', '   '] as $unset) {
+        set_config('base_url', $unset);
+        same(null, trusted_base_url(), 'not configured: ' . json_encode($unset));
+    }
+    set_config('base_url', ['https://surveys.example.org']);
+    same(null, trusted_base_url(), 'not a string');
+    // A broken config value gives null, never a half-valid address.
+    foreach (['https://surveys.example.org/path', 'surveys.example.org', 'https://u:p@surveys.example.org', 'javascript:alert(1)'] as $bad) {
+        set_config('base_url', $bad);
+        same(null, trusted_base_url(), 'invalid config ' . $bad);
+    }
+    $_SERVER = $saved;
     $GLOBALS['ss_config']['base_url'] = $before;
+});
+
+test('base_url is a config-only key: null default, no editable setting', function (): void {
+    $defaults = require SS_ROOT . '/config/defaults.php';
+    ok(array_key_exists('base_url', $defaults) && $defaults['base_url'] === null, 'config/defaults.php: base_url defaults to null');
+    ok(!in_array('base_url', Settings::EDITABLE, true), 'base_url is not an editable setting');
+    ok(!function_exists('remember_base_url') && !function_exists('configured_base_url'), 'no learning or settings-based helpers');
+    foreach (['admin/settings.php', 'setup.php', 'src/setup.php', 'login.php', 'src/account.php', 'src/repositories/Settings.php'] as $file) {
+        $code = (string) preg_replace('~/\*.*?\*/|//[^\n]*~s', '', (string) file_get_contents(SS_ROOT . '/' . $file));
+        ok(preg_match('/Settings::(?:set|delete)\(\s*[\'"]_?base_url[\'"]|\$_(?:POST|REQUEST)\[\s*[\'"]base_url[\'"]|setting\(\s*[\'"]_?base_url[\'"]/', $code) !== 1,
+            $file . ' neither saves, reads nor takes base_url from a form or the settings table');
+    }
+    foreach (['templates/setup.php', 'templates/admin/settings.php'] as $file) {
+        ok(!str_contains((string) file_get_contents(SS_ROOT . '/' . $file), 'name="base_url"'), $file . ' has no base_url input');
+    }
+});
+test('valid_base_url applies the host rules of request_origin', function (): void {
+    same('https://surveys.example.org', valid_base_url('https://surveys.example.org'), 'plain');
+    same('https://surveys.example.org', valid_base_url('  HTTPS://Surveys.Example.org/ '), 'trimmed, lower case, one trailing slash');
+    same('http://127.0.0.1:8000', valid_base_url('http://127.0.0.1:8000'), 'http with an IP and port is fine (development)');
+    same('https://[::1]:8080', valid_base_url('https://[::1]:8080'), 'IPv6 literal');
+    // The same malformed hosts that request_origin() refuses are refused as a site address.
+    $saved = $_SERVER;
+    foreach (['evil.example/path', 'evil.example@good.example', "good.example\r\nX: y", '', '-bad.example', "good.example\n", 'good.example:99999x', 'bad_host.example', 'exa mple.org', 'good.example?x=1', 'good.example#x'] as $host) {
+        $_SERVER['HTTP_HOST'] = $host;
+        $_SERVER['HTTPS'] = 'on';
+        same(null, request_origin(), 'request_origin refuses Host ' . json_encode($host));
+        same(null, valid_base_url('https://' . $host), 'valid_base_url refuses the same host ' . json_encode($host));
+    }
+    $_SERVER = $saved;
+    foreach (['', 'surveys.example.org', '//surveys.example.org', 'ftp://surveys.example.org', 'javascript:alert(1)', 'https://', 'https:///x',
+        'https://surveys.example.org/path', 'https://surveys.example.org//', 'https://surveys.example.org?x=1', 'https://surveys.example.org#x',
+        'https://user@surveys.example.org', 'https://user:pw@surveys.example.org', "https://surveys.example.org\r\nX: y", "https://sur\0veys.example.org",
+        'https://surveys.example.org:99999x'] as $bad) {
+        same(null, valid_base_url($bad), 'refused: ' . json_encode($bad));
+    }
+    same(null, valid_base_url(null), 'null');
+    same(null, valid_base_url(['https://surveys.example.org']), 'array');
 });
 
 test('password_reset_lookup rejects malformed tokens', function (): void {
@@ -603,4 +662,34 @@ test('no unguarded calls of functions that hosts disable', function (): void {
         }
     }
     same([], $bad, 'error_log(), mail() and chmod() only right after a function_exists() check (use app_log() for logging)');
+});
+
+/* ------------------------------------------------------------ registration */
+
+test('registration_check_token rejects malformed tokens', function (): void {
+    foreach (['', 'abc', str_repeat('g', 64), str_repeat('A', 64), str_repeat('0', 63), str_repeat('0', 65), str_repeat('0', 64) . "\n", ' ' . str_repeat('0', 64)] as $bad) {
+        same(null, registration_check_token($bad), 'malformed: ' . json_encode($bad));
+    }
+});
+
+test('registration: settings, attempt type and token helpers', function (): void {
+    ok(in_array('register', LoginAttempts::TYPES, true), "login_attempts knows the 'register' type");
+    $defaults = require SS_ROOT . '/config/defaults.php';
+    foreach (['max_attempts_register' => 5, 'max_attempts_register_ip' => 30, 'register_link_hours' => 24] as $key => $value) {
+        same($value, $defaults['auth'][$key] ?? null, 'config/defaults.php auth.' . $key);
+        same($value, SS_AUTH_DEFAULTS[$key] ?? null, 'fallback for auth.' . $key);
+    }
+    ok(file_exists(SS_ROOT . '/register.php') && file_exists(SS_ROOT . '/register-confirm.php'), 'two top-level pages (.htaccess routes single path segments)');
+    ok(!file_exists(SS_ROOT . '/register/confirm.php'), 'no nested page');
+});
+
+test('registration code never builds links from the request', function (): void {
+    foreach (['src/registration.php', 'register.php', 'register-confirm.php', 'templates/register.php', 'templates/register-confirm.php'] as $file) {
+        $code = (string) preg_replace('~/\*.*?\*/|//[^\n]*~s', '', (string) file_get_contents(SS_ROOT . '/' . $file));
+        ok(!str_contains($code, 'HTTP_HOST') && !str_contains($code, 'FORWARDED') && !str_contains($code, 'request_origin')
+            && preg_match('/absolute\s*:\s*true|url\([^)]*,[^)]*,\s*true\s*\)/', $code) !== 1, $file . ' does not use the Host header or an absolute URL from the request');
+    }
+    $code = (string) file_get_contents(SS_ROOT . '/src/registration.php');
+    ok(str_contains($code, "mail_link_base('registration')"), 'the link base comes from mail_link_base()');
+    ok(str_contains($code, "RegistrationTokens::create(\$address, hash('sha256', \$token),"), 'only the hash of the token is stored');
 });

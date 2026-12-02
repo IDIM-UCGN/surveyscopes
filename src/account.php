@@ -9,15 +9,23 @@ declare(strict_types=1);
 
 /* --------------------------------------------------------- site address */
 
+/** Host (and optional port) of a site address: a DNS name, an IPv4 address or an IPv6 literal. */
+const SS_HOST_PATTERN = '/\A(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?\z/';
+
+function host_is_valid(string $host): bool
+{
+    return preg_match(SS_HOST_PATTERN, $host) === 1;
+}
+
 /**
  * Origin of the current request ("https://host[:port]"), or null if the Host
- * header is missing or malformed. Used only to *remember* the site address
- * while an admin is signed in, never directly for links in e-mails.
+ * header is missing or malformed. Used only to *suggest* the site address to
+ * an admin (setup page); it is never saved or used for a link by itself.
  */
 function request_origin(): ?string
 {
     $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    if (preg_match('/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/', $host) !== 1) {
+    if (!host_is_valid($host)) {
         return null;
     }
     $https = in_array(strtolower((string) ($_SERVER['HTTPS'] ?? '')), ['on', '1'], true)
@@ -26,36 +34,55 @@ function request_origin(): ?string
 }
 
 /**
- * Site address for links in e-mails: config base_url if set, otherwise the
- * address remembered from the last admin sign-in or setup (setting
- * "_base_url"). Never taken from the current request, because a forged Host
- * header would otherwise put an attacker's address into a reset link.
+ * A site address in its normal form ("http(s)://host[:port]", lower case, no
+ * trailing slash), or null. Same host rules as request_origin(); no path,
+ * query, fragment, user information, spaces or control characters.
  */
-function trusted_base_url(): ?string
+function valid_base_url(mixed $value): ?string
 {
-    $config = rtrim((string) config('base_url', ''), '/');
-    if ($config !== '') {
-        return $config;
+    // Only plain spaces around the value are ignored; a tab, line break or any other control character makes it invalid.
+    if (!is_string($value) || preg_match('#\A(https?)://([^/\s]+)/?\z#i', trim($value, ' '), $m) !== 1) {
+        return null;
     }
-    $learned = setting('_base_url');
-    return is_string($learned) && preg_match('#^https?://[^/\s]+$#', $learned) === 1 ? $learned : null;
+    $host = strtolower($m[2]);
+    return host_is_valid($host) ? strtolower($m[1]) . '://' . $host : null;
 }
 
 /**
- * Remember the site address from a request that only an admin (or setup)
- * can make. Not needed, and not done, when config base_url is set.
+ * Site address for links in e-mails: config base_url (config/instance.php,
+ * config/secrets.php or config/local.php) and nothing else. It is not stored
+ * in the database, not editable on any page and never derived from a request,
+ * because a forged Host header would otherwise put an attacker's address into
+ * a link. Null if it is not set or not a valid site address (a malformed
+ * value is logged once and ignored); code that mails a link must then send
+ * nothing (see mail_link_base()).
  */
-function remember_base_url(): void
+function trusted_base_url(): ?string
 {
-    if ((string) config('base_url', '') !== '' || !db_configured()) {
-        return;
+    $config = config('base_url');
+    if (!is_string($config) || trim($config) === '') {
+        return null;
     }
-    $origin = request_origin();
-    if ($origin !== null && setting('_base_url') !== $origin) {
-        Settings::set('_base_url', $origin);
+    $valid = valid_base_url($config);
+    if ($valid === null) {
+        mail_log_once('config base_url is not a valid site address (http(s)://host[:port], no path); it is ignored');
     }
+    return $valid;
 }
 
+/**
+ * The site address for a link that is about to be mailed. If there is none,
+ * logs once per request why (naming $purpose) and returns null: the caller
+ * must not send, the same way send_mail() fails closed without a sender.
+ */
+function mail_link_base(string $purpose): ?string
+{
+    $base = trusted_base_url();
+    if ($base === null) {
+        mail_log_once($purpose . ': no site address (base_url) is configured, nothing was sent. Set base_url in config/local.php (or instance.php, secrets.php).');
+    }
+    return $base;
+}
 /* ------------------------------------------------------------ sign-in */
 
 /**
@@ -148,10 +175,9 @@ function password_reset_request(mixed $emailInput): string
     if ($account === null || $account['status'] !== 'active' || $account['email'] !== $email) {
         return 'sent';
     }
-    $base = trusted_base_url();
+    $base = mail_link_base('password reset');
     if ($base === null) {
-        mail_log_once('password reset: no site address known yet (set base_url, or sign in once as an admin)');
-        return 'sent';
+        return 'sent'; // the page shows its neutral message either way
     }
 
     $token = bin2hex(random_bytes(32));

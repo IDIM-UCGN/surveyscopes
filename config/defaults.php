@@ -9,7 +9,10 @@ declare(strict_types=1);
 
 return [
     'instance_name' => 'SurveyScopes',
-    'base_url' => '',
+    // Public address of the site, for example 'https://www.example.org' (no path). Required for e-mails
+    // with links (password reset, registration): they are built from it and never from the request.
+    // Set it in config/instance.php, config/secrets.php or config/local.php; there is no form for it.
+    'base_url' => null,
     'default_locale' => 'en',
     'available_locales' => ['en', 'de'],
     'timezone' => 'UTC',
@@ -61,6 +64,12 @@ return [
         // and how long a reset link stays valid
         'max_attempts_reset' => 5,
         'reset_link_minutes' => 60,
+        // registration: requests per address and per IP within window_minutes (an IP limit above
+        // the address limit, because many people can register from one office or campus network),
+        // and how long a registration link stays valid
+        'max_attempts_register' => 5,
+        'max_attempts_register_ip' => 30,
+        'register_link_hours' => 24,
     ],
 
     /*

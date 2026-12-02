@@ -16,7 +16,7 @@ $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 $page = ['pageTitle' => tr('setup.title'), 'noIndex' => true, 'noFollow' => true];
 
 if (!auth_available()) {
-    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '', 'displayName' => '']);
+    render('setup', $page + ['unavailable' => true, 'error' => null, 'email' => '', 'displayName' => '', 'detectedBaseUrl' => null, 'configBaseUrl' => null]);
     exit;
 }
 
@@ -33,7 +33,6 @@ if ($isPost) {
         $_POST['display_name'] ?? null
     );
     if ($result === 'done') {
-        remember_base_url(); // only someone with the setup token gets here
         session_regenerate_id(true);
         flash('notice', 'setup.done');
         header('Location: ' . url('login'), true, 303);
@@ -61,4 +60,7 @@ render('setup', $page + [
     'error' => is_string($error) ? $error : null,
     'email' => is_string($email) ? $email : '',
     'displayName' => is_string($name) ? $name : '',
+    // Information only: setup saves no site address (it cannot write to config/).
+    'detectedBaseUrl' => request_origin(),
+    'configBaseUrl' => trusted_base_url(),
 ]);
