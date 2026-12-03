@@ -156,6 +156,66 @@ test('safe_next_path accepts only local admin URLs', function (): void {
     same(null, safe_next_path('/en/admin/' . str_repeat('a', 300)), 'too long');
 });
 
+test('safe_next_path: the member page may carry a numeric id, nothing else', function (): void {
+    same('/en/admin/member?id=7', safe_next_path('/en/admin/member?id=7'), 'member page with id');
+    same('/de/admin/member?id=1234567890', safe_next_path('/de/admin/member?id=1234567890'), 'ten digits');
+    same('/en/admin/member', safe_next_path('/en/admin/member'), 'member page without a query is an ordinary admin page');
+    same('/en/admin/member-delete?id=7', safe_next_path('/en/admin/member-delete?id=7'), 'delete page with id');
+    same(null, safe_next_path('/en/admin/member-delete?id=7&x=1'), 'delete page with an extra parameter');
+    same(null, safe_next_path('/en/admin/member-delete?id=abc'), 'delete page with a non-numeric id');
+    same(null, safe_next_path('/en/admin/member-add?id=7'), 'add page with an id');
+    same(null, safe_next_path('/en/admin/member?id='), 'empty id');
+    same(null, safe_next_path('/en/admin/member?id=0'), 'zero');
+    same(null, safe_next_path('/en/admin/member?id=07'), 'leading zero');
+    same(null, safe_next_path('/en/admin/member?id=-1'), 'negative');
+    same(null, safe_next_path('/en/admin/member?id=1.5'), 'decimal');
+    same(null, safe_next_path('/en/admin/member?id=abc'), 'letters');
+    same(null, safe_next_path('/en/admin/member?id=12345678901'), 'eleven digits');
+    same(null, safe_next_path('/en/admin/member?id=7&x=1'), 'extra parameter');
+    same(null, safe_next_path('/en/admin/member?x=1&id=7'), 'other parameter first');
+    same(null, safe_next_path('/en/admin/member?id=7#top'), 'fragment');
+    same(null, safe_next_path('/en/admin/member?id=7%0A'), 'encoded newline');
+    same(null, safe_next_path("/en/admin/member?id=7\n"), 'trailing newline');
+    same(null, safe_next_path('/en/admin/member?id=7/..'), 'dot segment');
+    same(null, safe_next_path('/en/admin/member?id[]=7'), 'array syntax');
+    same(null, safe_next_path('/en/admin/members?id=7'), 'another page with an id');
+    same(null, safe_next_path('/en/admin/settings?id=7'), 'settings with an id');
+    same(null, safe_next_path('/en/admin?id=7'), 'dashboard with an id');
+    same(null, safe_next_path('/fr/admin/member?id=7'), 'unsupported language');
+    same(null, safe_next_path('//evil.example/en/admin/member?id=7'), 'other host');
+});
+
+test('MemberProfiles::clean: cleaning without format rules; notes keep line breaks', function (): void {
+    same('Uni Köln', MemberProfiles::clean('affiliation', "  Uni \t Köln "), 'single line: whitespace collapsed');
+    same(null, MemberProfiles::clean('city', '   '), 'blank is null');
+    same(null, MemberProfiles::clean('city', null), 'null stays null');
+    same('not-an-orcid', MemberProfiles::clean('orcid', ' not-an-orcid '), 'ORCID is not format-checked');
+    same('0000-0002-1825-0097', MemberProfiles::clean('orcid', '0000-0002-1825-0097'), 'a real-looking ORCID passes unchanged');
+    same("one\ntwo\n\nthree", MemberProfiles::clean('notes', "  one\r\ntwo\r\n\r\nthree  "), 'notes keep line breaks, CRLF becomes LF');
+    same('a b', MemberProfiles::clean('notes', "a\x07b"), 'control characters in notes are replaced');
+    same(str_repeat('ä', 255), MemberProfiles::clean('country', str_repeat('ä', 255)), '255 characters fit');
+    throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('country', str_repeat('ä', 256)), '256 characters are too long');
+    same(str_repeat('n', 5000), MemberProfiles::clean('notes', str_repeat('n', 5000)), 'notes: 5000 characters fit');
+    throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('notes', str_repeat('n', 5001)), 'notes: 5001 are too long');
+    throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('notes', "\xff\xfe"), 'invalid UTF-8');
+    throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('password', 'x'), 'unknown field');
+});
+
+test('MemberProfiles: notes never leave the admin pages through withoutNotes()', function (): void {
+    $profile = array_fill_keys(MemberProfiles::FIELDS, 'x');
+    $public = MemberProfiles::withoutNotes($profile);
+    same(false, array_key_exists('notes', $public), 'no notes key');
+    same(MemberProfiles::LINE_FIELDS, array_keys($public), 'every other field stays');
+    same(false, in_array('notes', MemberProfiles::PUBLIC_FIELDS, true), 'notes is not a public field');
+    same(true, in_array('notes', MemberProfiles::FIELDS, true), 'but it is a profile field');
+});
+
+test('Members::state: disabled, registered, not registered', function (): void {
+    same('disabled', Members::state(['status' => 'disabled', 'has_account' => true]), 'disabled wins');
+    same('registered', Members::state(['status' => 'active', 'has_account' => true]), 'registered');
+    same('not_registered', Members::state(['status' => 'active', 'has_account' => false]), 'not registered');
+});
+
 test('setup_token_age: the later of mtime and ctime counts', function (): void {
     same(0, setup_token_age(100, 100, 100), 'brand new');
     same(50, setup_token_age(100, 100, 150), 'equal times');

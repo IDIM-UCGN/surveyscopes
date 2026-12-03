@@ -9,7 +9,7 @@ declare(strict_types=1);
  *
  * The server reads the repository's own configuration, so config/secrets.php
  * must contain the test database and an app_key of at least 32 characters.
- * These tests EMPTY members, users, login_attempts and registration_tokens, create
+ * These tests EMPTY members, users, login_attempts, registration_tokens, member_profiles and audit_log, create
  * and remove data/setup-token, and replace config/local.php for the registration
  * tests (the original is put back): only for a throw-away environment (as in CI).
  *
@@ -151,7 +151,7 @@ function http_login(array &$jar, string $email, string $password = SS_HTTP_PASSW
     return http_request('POST', '/' . $lang . '/login', ['_csrf' => http_csrf($page['body']), 'email' => $email, 'password' => $password] + $extra, $jar);
 }
 
-foreach (['registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 $GLOBALS['ss_http'] = ['port' => http_free_port(), 'process' => null];
@@ -753,7 +753,360 @@ test('HTTP: registration without a site address: the same message, no token, no 
     db()->exec("DELETE FROM login_attempts WHERE key_type = 'register'");
 });
 
-foreach (['registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+/* -------------------------------------------------------- member administration */
+
+/** A signed-in admin session; returns [jar, member id]. */
+function http_admin_session(string $email): array
+{
+    $id = http_person($email, true);
+    $jar = [];
+    http_login($jar, $email);
+    return [$jar, $id];
+}
+
+/** The audit rows of a member, oldest first, as [action => details] pairs. */
+function http_audit(int $memberId): array
+{
+    $rows = array_reverse(AuditLog::recent(100, 'member', $memberId));
+    return array_map(static fn (array $r): array => [$r['action'], $r['details'], $r['actor_member_id']], $rows);
+}
+
+test('HTTP: member pages need an admin; the member page keeps only a numeric id in next', function (): void {
+    $jar = [];
+    foreach (['/en/admin/members' => '%2Fen%2Fadmin%2Fmembers', '/en/admin/member-add' => '%2Fen%2Fadmin%2Fmember-add',
+        '/de/admin/member?id=5' => '%2Fde%2Fadmin%2Fmember%3Fid%3D5'] as $path => $next) {
+        $r = http_request('GET', $path, [], $jar);
+        $lang = substr($path, 1, 2);
+        same([302, '/' . $lang . '/login?next=' . $next], [$r['status'], http_location($r)], 'signed out: ' . $path);
+    }
+    $r = http_request('GET', '/en/admin/member?id=5&x=1', [], $jar);
+    same([302, '/en/login?next=%2Fen%2Fadmin%2Fmember'], [$r['status'], http_location($r)], 'an extra query parameter is dropped from next');
+    $r = http_request('GET', '/en/admin/members?q=secret', [], $jar);
+    same([302, '/en/login?next=%2Fen%2Fadmin%2Fmembers'], [$r['status'], http_location($r)], 'no query is kept for the list');
+    $r = http_request('GET', '/en/admin/member?id=abc', [], $jar);
+    same([302, '/en/login?next=%2Fen%2Fadmin%2Fmember'], [$r['status'], http_location($r)], 'a non-numeric id is dropped from next');
+
+    http_person('ma-plain@example.org', false);
+    $member = [];
+    http_login($member, 'ma-plain@example.org');
+    foreach (['/en/admin/members', '/en/admin/member-add', '/en/admin/member?id=1'] as $path) {
+        same(403, http_request('GET', $path, [], $member)['status'], 'member without the admin flag: ' . $path);
+    }
+    $page = http_request('GET', '/en/', [], $member);
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => http_csrf($page['body']), 'email' => 'sneak@example.org'], $member);
+    same(403, $r['status'], 'POST by a non-admin is forbidden');
+    same(null, Members::findByEmail('sneak@example.org'), 'and creates nothing');
+
+    // after signing in the admin lands on the member page with the id
+    [, $adminId] = http_admin_session('ma-next-admin@example.org');
+    $fresh = [];
+    $r = http_login($fresh, 'ma-next-admin@example.org', SS_HTTP_PASSWORD, ['next' => '/en/admin/member?id=' . $adminId]);
+    same([303, '/en/admin/member?id=' . $adminId], [$r['status'], http_location($r)], 'next with a numeric id is honoured');
+    $fresh = [];
+    $r = http_login($fresh, 'ma-next-admin@example.org', SS_HTTP_PASSWORD, ['next' => '/en/admin/member?id=1&x=2']);
+    same([303, '/en/admin'], [$r['status'], http_location($r)], 'next with more than the id falls back to the dashboard');
+    $r = http_request('GET', '/en/admin', [], $fresh);
+    ok(str_contains($r['body'], 'href="/en/admin/members"'), 'the dashboard links to the member list');
+});
+
+test('HTTP: member list: search, paging, state, pending admins', function (): void {
+    [$jar, $adminId] = http_admin_session('ml-admin@example.org');
+    for ($i = 1; $i <= 55; $i++) {
+        Members::create(sprintf('httppg%02d@example.org', $i), false, $adminId, null);
+    }
+    Members::create('httppending@example.org', true, $adminId, 'Pending Paula');
+    $off = Members::create('httpoff@example.org', false, $adminId, 'Disabled Dora');
+    Members::setStatus($off, 'disabled');
+
+    $page = http_request('GET', '/en/admin/members?q=httppg', [], $jar);
+    same(200, $page['status'], 'list page');
+    same(50, substr_count($page['body'], '/en/admin/member?id='), '50 rows on the first page');
+    ok(str_contains($page['body'], '55 member(s), page 1 of 2'), 'count and page shown');
+    ok(str_contains($page['body'], 'href="/en/admin/members?q=httppg&amp;page=2"'), 'next page link keeps the search');
+    ok(!str_contains($page['body'], 'page=0') && !str_contains($page['body'], '>Previous<'), 'no previous link on page 1');
+    ok(str_contains($page['body'], 'httppg01@example.org') && !str_contains($page['body'], 'httppg51@example.org'), 'page 1 content');
+    $second = http_request('GET', '/en/admin/members?q=httppg&page=2', [], $jar)['body'];
+    same(5, substr_count($second, '/en/admin/member?id='), '5 rows on the second page');
+    ok(str_contains($second, 'httppg51@example.org') && str_contains($second, '>Previous<') && !str_contains($second, '>Next<'), 'page 2 content and links');
+    ok(str_contains(http_request('GET', '/en/admin/members?q=httppg&page=99', [], $jar)['body'], 'page 2 of 2'), 'a page beyond the end shows the last page');
+    ok(str_contains(http_request('GET', '/en/admin/members?q=httppg&page=-3', [], $jar)['body'], 'page 1 of 2'), 'a negative page shows the first page');
+    ok(str_contains(http_request('GET', '/en/admin/members?q=httppg&page=abc', [], $jar)['body'], 'page 1 of 2'), 'a non-numeric page shows the first page');
+    same(200, http_request('GET', '/en/admin/members?q[]=x&page[]=1', [], $jar)['status'], 'array parameters are ignored');
+
+    $found = http_request('GET', '/en/admin/members?q=' . rawurlencode('pending paula'), [], $jar)['body'];
+    ok(str_contains($found, 'httppending@example.org') && !str_contains($found, 'httppg01'), 'search by name, ignoring case');
+    ok(str_contains($found, 'class="table-warning"') && str_contains($found, 'Admin, no account yet'), 'a pending admin is highlighted');
+    ok(str_contains($found, 'not registered'), 'state: not registered');
+    $dis = http_request('GET', '/en/admin/members?q=httpoff', [], $jar)['body'];
+    ok(str_contains($dis, 'disabled') && !str_contains($dis, 'table-warning'), 'state: disabled, not highlighted');
+    $reg = http_request('GET', '/en/admin/members?q=ml-admin', [], $jar)['body'];
+    ok(str_contains($reg, 'registered') && !str_contains($reg, 'table-warning'), 'state: registered (an admin with an account is not "pending")');
+    ok(str_contains(http_request('GET', '/en/admin/members?q=nobody-matches-this', [], $jar)['body'], 'No members found.'), 'empty result');
+    $xss = http_request('GET', '/en/admin/members?q=' . rawurlencode('"><script>alert(1)</script>'), [], $jar)['body'];
+    ok(!str_contains($xss, '<script>alert(1)</script>') && str_contains($xss, '&lt;script&gt;'), 'the search text is escaped');
+    $de = http_request('GET', '/de/admin/members', [], $jar)['body'];
+    ok(str_contains($de, 'Mitglieder') && str_contains($de, 'href="/de/admin/member-add"'), 'German page');
+    ok(str_contains($page['body'], '<meta name="robots" content="noindex, nofollow">'), 'noindex');
+});
+
+test('HTTP: add a member', function (): void {
+    [$jar, $adminId] = http_admin_session('ma-admin@example.org');
+    $form = http_request('GET', '/en/admin/member-add', [], $jar);
+    same(200, $form['status'], 'form');
+    $csrf = http_csrf($form['body']);
+
+    $r = http_request('POST', '/en/admin/member-add', ['email' => 'nocsrf@example.org'], $jar);
+    same(400, $r['status'], 'without a CSRF token: 400');
+    same(null, Members::findByEmail('nocsrf@example.org'), 'nothing created');
+
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'jürgen@example.org', 'name' => 'Typed Name', 'is_admin' => '1'], $jar);
+    same([303, '/en/admin/member-add'], [$r['status'], http_location($r)], 'invalid address: PRG');
+    $again = http_request('GET', '/en/admin/member-add', [], $jar);
+    ok(str_contains((string) http_alert($again['body']), 'valid e-mail address'), 'error shown');
+    ok(str_contains($again['body'], 'value="Typed Name"') && str_contains($again['body'], 'name="is_admin" value="1" checked'), 'what was typed is kept');
+
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'ma-admin@example.org', 'name' => 'Dup'], $jar);
+    same('/en/admin/member-add', http_location($r), 'existing address: PRG');
+    ok(str_contains((string) http_alert(http_request('GET', '/en/admin/member-add', [], $jar)['body']), 'already exists'), 'duplicate rejected');
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'MA-ADMIN@Example.ORG', 'name' => 'Dup'], $jar);
+    ok(str_contains((string) http_alert(http_request('GET', '/en/admin/member-add', [], $jar)['body']), 'already exists'), 'duplicate rejected after normalising');
+    http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'badname@example.org', 'name' => str_repeat('x', 300)], $jar);
+    ok(str_contains((string) http_alert(http_request('GET', '/en/admin/member-add', [], $jar)['body']), 'name is too long'), 'invalid name rejected');
+    same(null, Members::findByEmail('badname@example.org'), 'nothing created for an invalid name');
+
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => '  MA-New@Example.org ', 'name' => '  Nia   Newperson ',
+        'is_admin' => '1', 'create_surveys_allowed' => '1'], $jar);
+    $m = Members::findByEmail('ma-new@example.org');
+    ok($m !== null, 'member created, address normalised');
+    same([303, '/en/admin/member?id=' . $m['id']], [$r['status'], http_location($r)], 'redirects to the member page');
+    same(['Nia Newperson', true, true, 'active', $adminId, null], [$m['display_name'], $m['is_admin'], $m['create_surveys_allowed'], $m['status'], $m['created_by'], $m['claimed_at']], 'name, flags, creator, not claimed');
+    ok(str_contains((string) http_alert(http_request('GET', '/en/admin/member?id=' . $m['id'], [], $jar)['body']), 'has been added'), 'success shown on the member page');
+    same([['member_created', ['is_admin' => true, 'create_surveys_allowed' => true], $adminId]], http_audit($m['id']), 'audit: created, by the acting admin, flags only');
+
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'plain.added@example.org'], $jar);
+    $p = Members::findByEmail('plain.added@example.org');
+    same([null, false, false], [$p['display_name'], $p['is_admin'], $p['create_surveys_allowed']], 'no name and no flags when none are given');
+    same([['member_created', ['is_admin' => false, 'create_surveys_allowed' => false], $adminId]], http_audit($p['id']), 'audit for the plain member');
+
+});
+
+test('HTTP: edit a member; the audit log gets one entry per real change', function (): void {
+    [$jar, $adminId] = http_admin_session('me-admin@example.org');
+    $id = Members::create('me-target@example.org', false, $adminId, 'Old Name');
+    $path = '/en/admin/member?id=' . $id;
+    $page = http_request('GET', $path, [], $jar);
+    same(200, $page['status'], 'member page');
+    ok(str_contains($page['body'], 'me-target@example.org') && str_contains($page['body'], 'value="Old Name"'), 'shows the member');
+    ok(str_contains($page['body'], 'Visible to administrators only.'), 'notes are marked as admin-only');
+    $csrf = http_csrf($page['body']);
+    $base = ['_csrf' => $csrf, 'action' => 'save', 'name' => 'Old Name', 'status' => 'active'];
+
+    $r = http_request('POST', $path, $base, $jar);
+    same([303, $path], [$r['status'], http_location($r)], 'save without changes: PRG');
+    same('Nothing was changed.', http_alert(http_request('GET', $path, [], $jar)['body']), 'reported as unchanged');
+    same([], http_audit($id), 'no audit entry for no change');
+
+    $r = http_request('POST', $path, array_replace($base, ['name' => 'New  Name', 'is_admin' => '1', 'create_surveys_allowed' => '1',
+        'profile_affiliation' => 'Uni Köln', 'profile_city' => 'Köln', 'profile_orcid' => 'free text', 'profile_notes' => "SECRET NOTE\nsecond line"]), $jar);
+    same([303, $path], [$r['status'], http_location($r)], 'save: PRG');
+    $after = http_request('GET', $path, [], $jar);
+    same('The changes have been saved.', http_alert($after['body']), 'saved');
+    $m = Members::findById($id);
+    same(['New Name', true, true, 'active'], [$m['display_name'], $m['is_admin'], $m['create_surveys_allowed'], $m['status']], 'member updated');
+    $p = MemberProfiles::find($id);
+    same(['Uni Köln', 'Köln', 'free text', "SECRET NOTE\nsecond line"], [$p['affiliation'], $p['city'], $p['orcid'], $p['notes']], 'profile saved as typed');
+    ok(str_contains($after['body'], 'value="Uni Köln"') && str_contains($after['body'], "SECRET NOTE\nsecond line"), 'and shown again');
+    same([
+        ['admin_flag_changed', ['to' => true], $adminId],
+        ['create_surveys_allowed_changed', ['to' => true], $adminId],
+        ['display_name_changed', null, $adminId],
+        ['profile_changed', ['fields' => ['affiliation', 'city', 'orcid', 'notes']], $adminId],
+    ], http_audit($id), 'audit: flags and the names of the changed profile fields');
+    $dump = (string) json_encode(db()->query('SELECT * FROM audit_log')->fetchAll(), JSON_UNESCAPED_UNICODE);
+    foreach (['SECRET NOTE', 'Uni Köln', 'free text', 'me-target', 'New Name', '@'] as $needle) {
+        ok(!str_contains($dump, $needle), 'audit log does not contain "' . $needle . '"');
+    }
+
+    // only the changed field is recorded
+    http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'New Name', 'status' => 'disabled', 'is_admin' => '1', 'create_surveys_allowed' => '1',
+        'profile_affiliation' => 'Uni Köln', 'profile_city' => 'Bonn', 'profile_orcid' => 'free text', 'profile_notes' => "SECRET NOTE\nsecond line"], $jar);
+    $log = http_audit($id);
+    same(6, count($log), 'two more entries');
+    same(['member_status_changed', ['to' => 'disabled'], $adminId], $log[4], 'status change');
+    same(['profile_changed', ['fields' => ['city']], $adminId], $log[5], 'only the one changed profile field');
+    http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'New Name', 'status' => 'active', 'create_surveys_allowed' => '1',
+        'profile_affiliation' => 'Uni Köln', 'profile_city' => 'Bonn', 'profile_orcid' => 'free text', 'profile_notes' => "SECRET NOTE\nsecond line"], $jar);
+    $log = http_audit($id);
+    same(['admin_flag_changed', ['to' => false], $adminId], $log[6], 'admin rights removed (the member has no account, so this is allowed)');
+    same(['member_status_changed', ['to' => 'active'], $adminId], $log[7], 're-enabled');
+    same(8, count($log), 'nothing else');
+    http_request('GET', $path, [], $jar); // shows and clears the "saved" notice
+
+    // invalid input: nothing is saved, what was typed is kept
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'Changed Name', 'status' => 'active', 'is_admin' => '1',
+        'profile_country' => str_repeat('x', 256), 'profile_notes' => 'kept text'], $jar);
+    same([303, $path], [$r['status'], http_location($r)], 'invalid profile: PRG');
+    $err = http_request('GET', $path, [], $jar);
+    ok(str_contains((string) http_alert($err['body']), 'Nothing was saved.'), 'error shown');
+    ok(str_contains($err['body'], 'value="Changed Name"') && str_contains($err['body'], 'kept text'), 'typed values kept');
+    same('New Name', Members::findById($id)['display_name'], 'the name was not saved');
+    same(false, Members::findById($id)['is_admin'], 'the flag was not saved');
+    same(8, count(http_audit($id)), 'no audit entry');
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'x', 'status' => 'banned'], $jar);
+    ok(str_contains((string) http_alert(http_request('GET', $path, [], $jar)['body']), 'Unknown status'), 'unknown status rejected');
+    same('active', Members::findById($id)['status'], 'status unchanged');
+    $r = http_request('POST', $path, ['action' => 'save', 'name' => 'no token'], $jar);
+    same(400, $r['status'], 'POST without CSRF token: 400');
+
+    // unknown ids
+    foreach (['id=999999', 'id=abc', 'id=0', 'id=-1', 'id=', '', 'id=1.5', 'id[]=1'] as $query) {
+        same(404, http_request('GET', '/en/admin/member' . ($query === '' ? '' : '?' . $query), [], $jar)['status'], '404 for ?' . $query);
+    }
+    same(404, http_request('GET', '/en/admin/member-delete?id=999999', [], $jar)['status'], 'delete page for an unknown member: 404');
+    same(404, http_request('POST', '/en/admin/member-delete?id=999999', ['_csrf' => $csrf], $jar)['status'], 'POST for an unknown member: 404');
+    same(404, http_request('GET', '/en/admin/member-delete', [], $jar)['status'], 'delete page without an id: 404');
+});
+
+test('HTTP: the last active admin cannot lose admin rights or be disabled; a clear message, nothing saved', function (): void {
+    [$jar, $soleId] = http_admin_session('last-admin@example.org');
+    // make this admin the only active admin with an account (the others are restored afterwards)
+    $others = db()->query("SELECT m.id FROM members m
+        WHERE m.is_admin = 1 AND m.status = 'active' AND m.id <> " . $soleId)->fetchAll(PDO::FETCH_COLUMN);
+    db()->exec("UPDATE members SET status = 'disabled' WHERE is_admin = 1 AND id <> " . $soleId);
+    try {
+        same(1, Members::countActiveAdminsWithAccount(), 'precondition: one active admin with an account');
+        $path = '/en/admin/member?id=' . $soleId;
+        $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+        $stay = ['_csrf' => $csrf, 'action' => 'save', 'status' => 'active', 'create_surveys_allowed' => '1', 'profile_city' => 'Never saved'];
+
+        $r = http_request('POST', $path, $stay + ['name' => 'Renamed Admin'], $jar); // admin flag missing = removed
+        same([303, $path], [$r['status'], http_location($r)], 'removing admin rights: PRG, not an error page');
+        $page = http_request('GET', $path, [], $jar);
+        same(200, $page['status'], 'the member page shows normally');
+        same("You can't remove admin rights from the only active administrator with an account. Nothing was saved.", http_alert($page['body']), 'clear message');
+        ok(str_contains($page['body'], 'value="Renamed Admin"'), 'what was typed is kept');
+        $m = Members::findById($soleId);
+        same([true, null, true], [$m['is_admin'], $m['display_name'], $m['create_surveys_allowed'] === false], 'nothing saved: still admin, name and flag unchanged');
+        same(null, MemberProfiles::find($soleId), 'no profile row saved');
+        same([], http_audit($soleId), 'no audit entry');
+
+        $r = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => '', 'status' => 'disabled', 'is_admin' => '1'], $jar);
+        same([303, $path], [$r['status'], http_location($r)], 'disabling: PRG');
+        same("You can't disable the only active administrator with an account. Nothing was saved.", http_alert(http_request('GET', $path, [], $jar)['body']), 'clear message for disabling');
+        same('active', Members::findById($soleId)['status'], 'still active');
+        $both = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'Both', 'status' => 'disabled'], $jar);
+        same(303, $both['status'], 'both at once: PRG');
+        $m = Members::findById($soleId);
+        same([true, 'active', null], [$m['is_admin'], $m['status'], $m['display_name']], 'both at once: nothing saved');
+        same([], http_audit($soleId), 'and no audit entry');
+    } finally {
+        foreach ($others as $other) {
+            db()->exec("UPDATE members SET status = 'active' WHERE id = " . (int) $other);
+        }
+    }
+    // with a second admin the same change is allowed
+    $second = http_person('last-admin-2@example.org', true);
+    $path = '/en/admin/member?id=' . $soleId;
+    $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+    http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => '', 'status' => 'active'], $jar);
+    same(false, Members::findById($soleId)['is_admin'], 'allowed while another active admin exists');
+    same([['admin_flag_changed', ['to' => false], $soleId]], http_audit($soleId), 'audited');
+});
+
+test('HTTP: delete only members who never registered, with a confirmation step', function (): void {
+    [$jar, $adminId] = http_admin_session('md-admin@example.org');
+    $free = Members::create('md-free@example.org', false, $adminId, 'Free Person');
+    MemberProfiles::upsert($free, ['city' => 'Köln']);
+    $freePath = '/en/admin/member?id=' . $free;
+    $deletePath = '/en/admin/member-delete?id=' . $free;
+    $page = http_request('GET', $freePath, [], $jar);
+    ok(str_contains($page['body'], 'href="' . $deletePath . '"'), 'an unclaimed member has a delete link');
+    ok(!str_contains($page['body'], 'value="delete"'), 'the member page itself has no delete form');
+
+    // GET only asks; it deletes nothing
+    $confirm = http_request('GET', $deletePath, [], $jar);
+    same(200, $confirm['status'], 'GET shows the confirmation');
+    ok(str_contains($confirm['body'], 'md-free@example.org') && str_contains($confirm['body'], 'for good?'), 'names the member and asks');
+    ok(str_contains($confirm['body'], 'method="post"') && str_contains($confirm['body'], 'Cancel'), 'a POST form and a cancel link');
+    $main = (string) substr($confirm['body'], (int) strpos($confirm['body'], '<main'), (int) strpos($confirm['body'], '</main>') - (int) strpos($confirm['body'], '<main'));
+    ok($main !== '' && !str_contains($main, '<script') && !str_contains($main, 'onsubmit') && !str_contains($main, 'onclick'), 'no JavaScript in the page content (no confirm() call)');
+    ok(Members::findById($free) !== null, 'GET deleted nothing');
+    same([], http_audit($free), 'and wrote no audit entry');
+    $csrf = http_csrf($confirm['body']);
+
+    $r = http_request('POST', $deletePath, [], $jar);
+    same(400, $r['status'], 'POST without CSRF token: 400');
+    ok(Members::findById($free) !== null, 'still there');
+    $r = http_request('POST', $deletePath, ['_csrf' => $csrf], $jar);
+    same([303, '/en/admin/members'], [$r['status'], http_location($r)], 'delete: PRG to the list');
+    same(null, Members::findById($free), 'deleted');
+    same(null, MemberProfiles::find($free), 'with its profile');
+    same('The member has been deleted.', http_alert(http_request('GET', '/en/admin/members', [], $jar)['body']), 'confirmation');
+    same([['member_deleted', null, $adminId]], http_audit($free), 'audit: deleted, no content, target id kept');
+    same(404, http_request('GET', $freePath, [], $jar)['status'], 'the member page is gone');
+    same(404, http_request('GET', $deletePath, [], $jar)['status'], 'and so is the confirmation');
+
+    // a member who registered: no link, and the confirmation page and POST refuse
+    $claimed = http_person('md-claimed@example.org', false);
+    $claimedPath = '/en/admin/member?id=' . $claimed;
+    $claimedDelete = '/en/admin/member-delete?id=' . $claimed;
+    $page = http_request('GET', $claimedPath, [], $jar);
+    ok(!str_contains($page['body'], 'member-delete') && !str_contains($page['body'], 'Delete member'), 'a registered member has no delete link');
+    $r = http_request('GET', $claimedDelete, [], $jar);
+    same([302, $claimedPath], [$r['status'], http_location($r)], 'GET of the confirmation for a registered member goes back to the member');
+    ok(str_contains((string) http_alert(http_request('GET', $claimedPath, [], $jar)['body']), 'cannot be deleted'), 'with a message');
+    $r = http_request('POST', $claimedDelete, ['_csrf' => $csrf], $jar);
+    same([303, $claimedPath], [$r['status'], http_location($r)], 'a forged POST: PRG, not an error page');
+    ok(str_contains((string) http_alert(http_request('GET', $claimedPath, [], $jar)['body']), 'cannot be deleted'), 'refused with a message');
+    ok(Members::findById($claimed) !== null && Users::findByEmail('md-claimed@example.org') !== null, 'member and account untouched');
+    same([], http_audit($claimed), 'no audit entry for the refusals');
+
+    // registered between the confirmation page and the POST: the POST checks again
+    $late = Members::create('md-late@example.org', false, $adminId);
+    $lateDelete = '/en/admin/member-delete?id=' . $late;
+    $token = http_csrf(http_request('GET', $lateDelete, [], $jar)['body']);
+    Users::create($late, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    Members::markClaimed($late);
+    $r = http_request('POST', $lateDelete, ['_csrf' => $token], $jar);
+    same(303, $r['status'], 'registered meanwhile: refused');
+    ok(Members::findById($late) !== null, 'the member is still there');
+    same([], http_audit($late), 'no audit entry');
+
+    // not an admin / signed out
+    $plain = [];
+    http_person('md-plain@example.org', false);
+    http_login($plain, 'md-plain@example.org');
+    $other = Members::create('md-other@example.org', false, $adminId);
+    same(403, http_request('GET', '/en/admin/member-delete?id=' . $other, [], $plain)['status'], 'non-admin GET: 403');
+    same(403, http_request('POST', '/en/admin/member-delete?id=' . $other, ['_csrf' => $csrf], $plain)['status'], 'non-admin POST: 403');
+    ok(Members::findById($other) !== null, 'nothing deleted');
+    $out = [];
+    $r = http_request('GET', '/en/admin/member-delete?id=' . $other, [], $out);
+    same([302, '/en/login?next=%2Fen%2Fadmin%2Fmember-delete%3Fid%3D' . $other], [$r['status'], http_location($r)], 'signed out: login, keeping the numeric id');
+});
+
+test('HTTP: a failing audit write does not stop the action', function (): void {
+    [$jar, $adminId] = http_admin_session('mf-admin@example.org');
+    $id = Members::create('mf-target@example.org', false, $adminId, 'Audit Fail');
+    $path = '/en/admin/member?id=' . $id;
+    $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+    db()->exec('RENAME TABLE audit_log TO audit_log_hidden');
+    try {
+        $r = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => 'Audit Fail', 'status' => 'disabled', 'is_admin' => '1',
+            'create_surveys_allowed' => '1', 'profile_city' => 'Köln'], $jar);
+        same([303, $path], [$r['status'], http_location($r)], 'save still ends in the normal redirect');
+        $m = Members::findById($id);
+        same(['disabled', true, true], [$m['status'], $m['is_admin'], $m['create_surveys_allowed']], 'the changes were committed');
+        same('Köln', MemberProfiles::find($id)['city'], 'also the profile');
+        $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'mf-added@example.org'], $jar);
+        ok(Members::findByEmail('mf-added@example.org') !== null && $r['status'] === 303, 'adding a member works as well');
+    } finally {
+        db()->exec('RENAME TABLE audit_log_hidden TO audit_log');
+    }
+    same(200, http_request('GET', $path, [], $jar)['status'], 'the member page still works');
+});
+
+foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 @unlink($setupToken);
