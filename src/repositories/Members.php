@@ -55,6 +55,86 @@ final class Members
         return is_array($row) ? self::cast($row) : null;
     }
 
+    /** One member by id, with 'has_account' (a users row exists); null if unknown. */
+    public static function findById(int $id): ?array
+    {
+        $stmt = db()->prepare('SELECT m.id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status,
+                m.created_by, m.claimed_at, m.created_at, (u.id IS NOT NULL) AS has_account
+            FROM members m LEFT JOIN users u ON u.member_id = m.id WHERE m.id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return is_array($row) ? self::cast($row) : null;
+    }
+
+    public const PER_PAGE = 50;
+
+    /**
+     * One page of members, ordered by e-mail, optionally filtered by a search
+     * text (part of the e-mail address or of the name). Rows carry 'has_account'
+     * and 'state' (see state()). $page starts at 1.
+     */
+    public static function listAll(?string $search, int $page, int $perPage = self::PER_PAGE): array
+    {
+        $perPage = max(1, $perPage);
+        $offset = (max(1, $page) - 1) * $perPage;
+        [$where, $params] = self::searchClause($search);
+        // ints are cast and written into the statement: LIMIT cannot take the strings PDO binds here
+        $stmt = db()->prepare('SELECT m.id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status,
+                m.created_by, m.claimed_at, m.created_at, (u.id IS NOT NULL) AS has_account
+            FROM members m LEFT JOIN users u ON u.member_id = m.id' . $where
+            . ' ORDER BY m.email ASC LIMIT ' . (int) $perPage . ' OFFSET ' . (int) $offset);
+        $stmt->execute($params);
+        return array_map(static function (array $row): array {
+            $row = self::cast($row);
+            $row['state'] = self::state($row);
+            return $row;
+        }, $stmt->fetchAll());
+    }
+
+    /** Number of members matching the same search as listAll(). */
+    public static function countAll(?string $search): int
+    {
+        [$where, $params] = self::searchClause($search);
+        $stmt = db()->prepare('SELECT COUNT(*) FROM members m' . $where);
+        $stmt->execute($params);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /** 'disabled', else 'registered' (has an account), else 'not_registered'. */
+    public static function state(array $member): string
+    {
+        if (($member['status'] ?? '') === 'disabled') {
+            return 'disabled';
+        }
+        return ($member['has_account'] ?? false) === true ? 'registered' : 'not_registered';
+    }
+
+    /**
+     * Delete a member who never got an account (claimed_at is NULL and no
+     * users row). Returns false, changing nothing, for anybody else or an
+     * unknown id. The profile goes with it; audit entries stay.
+     */
+    public static function deleteUnclaimed(int $id): bool
+    {
+        $stmt = db()->prepare('DELETE FROM members WHERE id = ? AND claimed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.member_id = members.id)');
+        $stmt->execute([$id]);
+        return $stmt->rowCount() === 1;
+    }
+
+    /** WHERE clause and parameters for a search text; LIKE wildcards in it are taken literally. */
+    private static function searchClause(?string $search): array
+    {
+        $term = mb_substr(trim((string) $search), 0, 100, 'UTF-8');
+        if ($term === '') {
+            return ['', []];
+        }
+        $like = static fn (string $s): string => '%' . strtr($s, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+        // e-mail addresses are stored lower case in a binary column, names compare case-insensitively
+        return [' WHERE (m.email LIKE ? ESCAPE \'!\' OR m.display_name LIKE ? ESCAPE \'!\')',
+            [$like(mb_strtolower($term, 'UTF-8')), $like($term)]];
+    }
+
     /**
      * Display name as stored: trimmed, control and invisible formatting
      * characters removed, inner whitespace collapsed; null if empty.
@@ -216,6 +296,9 @@ final class Members
         $row['is_admin'] = (int) $row['is_admin'] === 1;
         $row['create_surveys_allowed'] = (int) $row['create_surveys_allowed'] === 1;
         $row['created_by'] = $row['created_by'] === null ? null : (int) $row['created_by'];
+        if (array_key_exists('has_account', $row)) {
+            $row['has_account'] = (int) $row['has_account'] === 1;
+        }
         return $row;
     }
 }
