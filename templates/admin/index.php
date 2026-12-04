@@ -10,6 +10,7 @@ $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no')
     <p class="lead mb-4"><?= t('admin.signed_in_as', ['{email}' => (string) ($user['display_name'] ?? '') !== '' ? $user['display_name'] . ' <' . $user['email'] . '>' : (string) $user['email']]) ?></p>
 
     <div class="d-flex flex-wrap gap-2 mb-4">
+        <a class="btn btn-outline-secondary" href="<?= e(url('admin/members')) ?>"><?= t('members.title') ?></a>
         <a class="btn btn-outline-secondary" href="<?= e(url('admin/settings')) ?>"><?= t('settings.title') ?></a>
         <a class="btn btn-outline-secondary" href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a>
     </div>

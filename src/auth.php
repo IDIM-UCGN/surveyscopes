@@ -273,7 +273,12 @@ function require_admin(): array
     $user = current_user();
     if ($user === null) {
         header('Cache-Control: no-store'); // also when no session was started
-        header('Location: ' . url('login') . '?next=' . rawurlencode(request_path()), true, 302);
+        $next = request_path();
+        $query = (string) ($_SERVER['QUERY_STRING'] ?? '');
+        if ($query !== '' && safe_next_path($next . '?' . $query) !== null) {
+            $next .= '?' . $query; // only the member page's ?id=<number> passes
+        }
+        header('Location: ' . url('login') . '?next=' . rawurlencode($next), true, 302);
         exit;
     }
     if (!user_is_admin($user)) {
@@ -286,16 +291,17 @@ function require_admin(): array
 
 /**
  * A "next" value from a request, accepted only if it is a local admin URL
- * of a supported language: /<lang>/admin or /<lang>/admin/<page>. Everything
- * else (other hosts, "//host", backslashes, control characters, a trailing
- * newline) gives null. "\z" is used because "$" would accept a trailing "\n".
+ * of a supported language: /<lang>/admin or /<lang>/admin/<page>. The one
+ * query string allowed is "?id=<number>" on the member page and the
+ * member delete page (they need it); any other query gives null. Everything else (other hosts,
+ * "//host", backslashes, control characters, a trailing newline) gives null. "\z" is used because "$" would accept a trailing "\n".
  */
 function safe_next_path(mixed $next): ?string
 {
     if (!is_string($next) || strlen($next) > 200) {
         return null;
     }
-    if (preg_match('#^/([a-z]{2})/admin(?:/[a-z0-9-]+)?\z#', $next, $m) !== 1) {
+    if (preg_match('#^/([a-z]{2})/admin(?:/[a-z0-9-]+|/member(?:-delete)?\?id=[1-9][0-9]{0,9})?\z#', $next, $m) !== 1) {
         return null;
     }
     return in_array($m[1], locales(), true) ? $next : null;

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 /*
  * Database tests (MySQL). Included by tests/run.php only with SS_TEST_DB=1.
- * They EMPTY members, users, login_attempts and registration_tokens first.
+ * They EMPTY members, users, login_attempts, registration_tokens, member_profiles and audit_log first.
  */
 
 run_migrations(db());
-foreach (['registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 set_config('app_key', str_repeat('t', 32));
@@ -798,4 +798,251 @@ test('registration: a failure while creating the account rolls everything back',
     ok(registration_check_token((string) $token) !== null, 'the link is still usable');
     same('done', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'and works afterwards');
     reg_cleanup($dir);
+});
+
+/* ---------------------------------------------------- member administration */
+
+/** The audit rows as one string, to look for data that must not be in them. */
+function audit_dump(): string
+{
+    return (string) json_encode(db()->query('SELECT * FROM audit_log')->fetchAll(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+}
+
+test('migration 0005: member_profiles and audit_log', function (): void {
+    $fks = db()->query("SELECT table_name, column_name, referenced_table_name FROM information_schema.key_column_usage
+        WHERE table_schema = DATABASE() AND table_name IN ('audit_log', 'member_profiles') AND referenced_table_name IS NOT NULL
+        ORDER BY table_name, column_name")->fetchAll();
+    same([
+        ['audit_log', 'actor_member_id', 'members'],
+        ['member_profiles', 'member_id', 'members'],
+    ], array_map(static fn (array $r): array => array_values(array_map('strval', array_values($r))), $fks), 'the only foreign keys: the actor and the profile owner (not target_id)');
+    $columns = db()->query("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE()
+        AND table_name = 'member_profiles' ORDER BY ordinal_position")->fetchAll(PDO::FETCH_COLUMN);
+    same(['member_id', 'affiliation', 'department', 'title', 'occupation', 'city', 'country', 'orcid', 'notes', 'created_at', 'updated_at'], $columns, 'profile columns');
+});
+
+test('Members: findById and the registered / not registered state', function (): void {
+    $plain = Members::create('byid-plain@example.org', false, null, 'Plain Person');
+    $acct = Members::create('byid-acct@example.org', true, null);
+    Users::create($acct, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
+    Members::markClaimed($acct);
+    $m = Members::findById($plain);
+    same('byid-plain@example.org', $m['email'], 'found');
+    same(false, $m['has_account'], 'no account');
+    same('not_registered', Members::state($m), 'state');
+    $a = Members::findById($acct);
+    same([true, true, 'registered'], [$a['has_account'], $a['is_admin'], Members::state($a)], 'with account');
+    same(null, Members::findById(2147483647), 'unknown id');
+    Members::setStatus($plain, 'disabled');
+    same('disabled', Members::state(Members::findById($plain)), 'disabled');
+});
+
+test('Members::listAll and countAll: paging, search, literal wildcards', function (): void {
+    for ($i = 1; $i <= 120; $i++) {
+        Members::create(sprintf('pgtest%03d@example.org', $i), false, null, $i % 2 === 0 ? sprintf('Pager Even %03d', $i) : null);
+    }
+    same(120, Members::countAll('pgtest'), 'count of the search');
+    $first = Members::listAll('pgtest', 1);
+    $second = Members::listAll('pgtest', 2);
+    $third = Members::listAll('pgtest', 3);
+    same([50, 50, 20], [count($first), count($second), count($third)], 'pages of 50, 50 and 20');
+    same([], Members::listAll('pgtest', 4), 'beyond the last page');
+    same('pgtest001@example.org', $first[0]['email'], 'ordered by e-mail: first');
+    same('pgtest050@example.org', $first[49]['email'], 'end of page 1');
+    same('pgtest051@example.org', $second[0]['email'], 'page 2 continues without overlap');
+    same('pgtest120@example.org', $third[19]['email'], 'last row');
+    same(Members::listAll('pgtest', 1), Members::listAll('pgtest', 0), 'page 0 counts as page 1');
+    same(10, count(Members::listAll('pgtest', 2, 10)), 'custom page size');
+    same('pgtest011@example.org', Members::listAll('pgtest', 2, 10)[0]['email'], 'custom page size: offset');
+
+    same(60, Members::countAll('Pager Even'), 'search in the name');
+    same(60, Members::countAll('pager even'), 'name search ignores case');
+    same(1, Members::countAll('Pager Even 004'), 'specific name');
+    same(120, Members::countAll('PGTEST'), 'e-mail search ignores case (addresses are stored in lower case)');
+    same(1, Members::countAll('pgtest077@example'), 'part of an address');
+    same(0, Members::countAll('no-such-member'), 'no match');
+    same(Members::countAll(null), Members::countAll(''), 'empty search is no filter');
+    same(Members::countAll(null), Members::countAll('   '), 'blank search is no filter');
+    ok(Members::countAll(null) >= 120, 'unfiltered count includes everybody');
+
+    // LIKE wildcards in the search text are taken literally
+    Members::create('wild1@example.org', false, null, 'Fifty%Off');
+    Members::create('wild2@example.org', false, null, 'Fifty Off');
+    Members::create('wild3@example.org', false, null, 'Under_Score');
+    Members::create('wild4@example.org', false, null, 'UnderXScore');
+    Members::create('wild5@example.org', false, null, 'Bang!Name');
+    same(['wild1@example.org'], array_column(Members::listAll('Fifty%Off', 1), 'email'), 'percent sign');
+    same(['wild3@example.org'], array_column(Members::listAll('Under_Score', 1), 'email'), 'underscore');
+    same(['wild5@example.org'], array_column(Members::listAll('Bang!Name', 1), 'email'), 'the escape character itself');
+    same(1, Members::countAll('%'), 'a lone percent sign matches only the name that contains one');
+    same(1, Members::countAll('y%O'), 'percent inside a name');
+    same(0, Members::countAll('pgtest0%1'), 'no wildcard in the middle');
+
+    // injection attempts are plain text
+    same(0, Members::countAll("' OR '1'='1"), 'quote');
+    same(0, Members::countAll('\\'), 'backslash');
+    // very long search text is cut, not an error
+    same(0, Members::countAll(str_repeat('x', 500)), 'long text');
+
+    $row = Members::listAll('pgtest002', 1)[0];
+    same(['Pager Even 002', false, 'not_registered'], [$row['display_name'], $row['has_account'], $row['state']], 'row contents');
+    Members::setStatus((int) $row['id'], 'disabled');
+    same('disabled', Members::listAll('pgtest002', 1)[0]['state'], 'disabled member');
+});
+
+test('Members::deleteUnclaimed: only members who never registered', function (): void {
+    $free = Members::create('del-free@example.org', true, null); // a pending admin
+    MemberProfiles::upsert($free, ['city' => 'Köln']);
+    same(true, Members::deleteUnclaimed($free), 'an unclaimed member is deleted');
+    same(null, Members::findById($free), 'gone');
+    same(null, MemberProfiles::find($free), 'with the profile');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM member_profiles WHERE member_id = ' . $free)->fetchColumn(), 'no profile row left');
+    same(false, Members::deleteUnclaimed($free), 'deleting again returns false');
+    same(false, Members::deleteUnclaimed(2147483647), 'an unknown id returns false');
+
+    $claimed = Members::create('del-claimed@example.org', false, null);
+    Users::create($claimed, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
+    Members::markClaimed($claimed);
+    same(false, Members::deleteUnclaimed($claimed), 'a claimed member is refused (returns false, no exception)');
+    ok(Members::findById($claimed) !== null, 'still there');
+    ok(Users::findByEmail('del-claimed@example.org') !== null, 'with its account');
+
+    $marked = Members::create('del-marked@example.org', false, null);
+    Members::markClaimed($marked); // claimed_at set although no users row
+    same(false, Members::deleteUnclaimed($marked), 'claimed_at alone is enough to refuse');
+
+    $withUser = Members::create('del-user@example.org', false, null);
+    Users::create($withUser, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT)); // users row but claimed_at NULL
+    same(false, Members::deleteUnclaimed($withUser), 'an account row alone is enough to refuse');
+    ok(Members::findById($withUser) !== null, 'still there');
+});
+
+test('Members::create sets the flags and the creator at creation time', function (): void {
+    $admin = Members::create('creator-admin@example.org', true, null);
+    $id = Members::create('flags@example.org', true, $admin, 'Flag Person', true);
+    $m = Members::findById($id);
+    same([true, true, $admin, 'Flag Person'], [$m['is_admin'], $m['create_surveys_allowed'], $m['created_by'], $m['display_name']], 'flags, creator and name');
+    same(null, $m['claimed_at'], 'not claimed');
+});
+
+test('MemberProfiles: find, upsert, partial updates', function (): void {
+    $id = Members::create('prof@example.org', false, null);
+    same(null, MemberProfiles::find($id), 'no profile yet');
+    MemberProfiles::upsert($id, ['affiliation' => '  Uni  Köln ', 'orcid' => 'free text', 'notes' => "line1\nline2"]);
+    $p = MemberProfiles::find($id);
+    same('Uni Köln', $p['affiliation'], 'cleaned');
+    same('free text', $p['orcid'], 'ORCID kept as typed');
+    same("line1\nline2", $p['notes'], 'notes keep their line break');
+    same(null, $p['city'], 'untouched fields are null');
+    same(MemberProfiles::FIELDS, array_keys($p), 'all fields present');
+
+    MemberProfiles::upsert($id, ['city' => 'Bonn']);
+    $p = MemberProfiles::find($id);
+    same(['Uni Köln', 'Bonn'], [$p['affiliation'], $p['city']], 'a partial upsert keeps the other fields');
+    MemberProfiles::upsert($id, ['affiliation' => '   ', 'ignored_field' => 'x']);
+    $p = MemberProfiles::find($id);
+    same([null, 'Bonn'], [$p['affiliation'], $p['city']], 'blank clears a field, unknown names are ignored');
+    same(1, (int) db()->query('SELECT COUNT(*) FROM member_profiles WHERE member_id = ' . $id)->fetchColumn(), 'one row per member');
+    throws(InvalidArgumentException::class, fn () => MemberProfiles::upsert($id, ['city' => str_repeat('x', 256)]), 'too long');
+    same('Bonn', MemberProfiles::find($id)['city'], 'nothing stored by the failed call');
+    $noNotes = MemberProfiles::withoutNotes(MemberProfiles::find($id));
+    same(false, array_key_exists('notes', $noNotes), 'withoutNotes drops the notes');
+});
+
+test('audit: the seven events store only ids and fixed values', function (): void {
+    db()->exec('DELETE FROM audit_log');
+    $actor = Members::create('audit-actor@example.org', true, null, 'Secret Actor Name');
+    $target = Members::create('audit-secret@example.org', false, $actor, 'Secret Target Name');
+
+    audit_member_created($actor, $target, true, false);
+    audit_admin_flag_changed($actor, $target, true);
+    audit_create_surveys_allowed_changed($actor, $target, true);
+    audit_member_status_changed($actor, $target, 'disabled');
+    audit_display_name_changed($actor, $target);
+    audit_profile_changed($actor, $target, ['city', 'notes', 'orcid']);
+    audit_member_deleted($actor, $target);
+
+    $rows = AuditLog::recent(50);
+    same(7, count($rows), 'seven entries');
+    $byAction = [];
+    foreach ($rows as $row) {
+        $byAction[$row['action']] = $row;
+        same(['member', $target, $actor], [$row['target_type'], $row['target_id'], $row['actor_member_id']], $row['action'] . ': target and actor ids');
+        ok(preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $row['created_at']) === 1, $row['action'] . ': timestamp');
+    }
+    same(['member_created' => ['is_admin' => true, 'create_surveys_allowed' => false]], ['member_created' => $byAction['member_created']['details']], 'created: only the two flags');
+    same(['to' => true], $byAction['admin_flag_changed']['details'], 'admin flag: only the new value');
+    same(['to' => true], $byAction['create_surveys_allowed_changed']['details'], 'create_surveys_allowed: only the new value');
+    same(['to' => 'disabled'], $byAction['member_status_changed']['details'], 'status: only the new status');
+    same(null, $byAction['display_name_changed']['details'], 'name: no details at all, not even the new name');
+    same(['fields' => ['city', 'orcid', 'notes']], $byAction['profile_changed']['details'], 'profile: field names only, in the fixed order');
+    same(null, $byAction['member_deleted']['details'], 'deleted: no details');
+
+    $dump = audit_dump();
+    foreach (['audit-secret', 'audit-actor', '@', 'Secret Actor', 'Secret Target', 'example.org'] as $needle) {
+        ok(!str_contains($dump, $needle), 'no "' . $needle . '" anywhere in the audit log');
+    }
+    same(7, (int) db()->query('SELECT COUNT(*) FROM audit_log WHERE target_id = ' . $target)->fetchColumn(), 'the entries survive the target being deleted');
+});
+
+test('audit: profile_changed never stores content, only allowlisted names', function (): void {
+    db()->exec('DELETE FROM audit_log');
+    $actor = Members::create('audit-p-actor@example.org', true, null);
+    $target = Members::create('audit-p-target@example.org', false, null);
+    MemberProfiles::upsert($target, ['affiliation' => 'SECRET-AFFILIATION', 'notes' => 'SECRET-NOTE with maria@example.org', 'orcid' => '0000-0001-SECRET']);
+    audit_profile_changed($actor, $target, ['notes', 'affiliation', 'password_hash', 'email', 'SECRET-AFFILIATION', 'notes']);
+    audit_profile_changed($actor, $target, []);
+    audit_profile_changed($actor, $target, ['not_a_field']);
+    $rows = AuditLog::recent(10);
+    same(1, count($rows), 'one entry: nothing is written without a known field');
+    same(['fields' => ['affiliation', 'notes']], $rows[0]['details'], 'unknown names dropped, duplicates merged, fixed order');
+    $dump = audit_dump();
+    foreach (['SECRET', 'maria', '@', '0000-0001'] as $needle) {
+        ok(!str_contains($dump, $needle), 'profile content "' . $needle . '" is not in the audit log');
+    }
+    audit_member_status_changed($actor, $target, 'banana');
+    same(1, count(AuditLog::recent(10)), 'an unknown status is not recorded');
+});
+
+test('audit: a failing log write never throws; the action stands', function (): void {
+    db()->exec('DELETE FROM audit_log');
+    $actor = Members::create('audit-f-actor@example.org', true, null);
+    $target = Members::create('audit-f-target@example.org', false, null);
+    $log = sys_get_temp_dir() . '/ss-audit-' . bin2hex(random_bytes(6)) . '.log';
+    $previous = (string) ini_get('error_log');
+    ini_set('error_log', $log);
+    db()->exec('RENAME TABLE audit_log TO audit_log_hidden');
+    try {
+        Members::setStatus($target, 'disabled');
+        audit_member_status_changed($actor, $target, 'disabled');
+        audit_member_created($actor, $target, false, false);
+        audit_member_deleted($actor, $target);
+        audit_admin_flag_changed($actor, $target, false);
+        audit_create_surveys_allowed_changed($actor, $target, false);
+        audit_display_name_changed($actor, $target);
+        audit_profile_changed($actor, $target, ['city']);
+    } finally {
+        db()->exec('RENAME TABLE audit_log_hidden TO audit_log');
+        ini_set('error_log', $previous);
+    }
+    same('disabled', Members::findById($target)['status'], 'the change itself was made');
+    same(0, count(AuditLog::recent(10)), 'no entry (the table was out of the way)');
+    $text = (string) @file_get_contents($log);
+    @unlink($log);
+    same(7, substr_count($text, 'could not be written'), 'every failure is logged');
+    ok(str_contains($text, 'member_status_changed for member ' . $target), 'with the action and the member id');
+    ok(!str_contains($text, 'example.org'), 'and no e-mail address');
+    same(false, db()->inTransaction(), 'no open transaction');
+});
+
+test('audit: entries survive the deletion of the actor and of the target', function (): void {
+    db()->exec('DELETE FROM audit_log');
+    $actor = Members::create('audit-gone-actor@example.org', false, null);
+    $target = Members::create('audit-gone-target@example.org', false, null);
+    audit_member_created($actor, $target, false, false);
+    ok(Members::deleteUnclaimed($target), 'target deleted');
+    ok(Members::deleteUnclaimed($actor), 'actor deleted');
+    $rows = AuditLog::recent(10);
+    same(1, count($rows), 'the entry is still there');
+    same([null, $target], [$rows[0]['actor_member_id'], $rows[0]['target_id']], 'actor becomes NULL, the target id stays');
 });
