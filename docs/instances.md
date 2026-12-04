@@ -54,6 +54,21 @@ the command is therefore trusted at operator level, like anyone with access
 to the database. Deployments never touch `data/`, so a token file that was
 not used stays there and valid for 24 hours: delete it if you no longer need it.
 
+## Content and appearance edited by admins
+
+Admins edit, without access to the server:
+
+- **Dashboard → Content:** front page (headline, introduction, further text),
+  imprint and privacy, per language.
+- **Dashboard → Preferences:** site name (also the sender name of e-mails),
+  logo (PNG, JPEG or WebP, at most 1 MB; stored in `uploads/`, served by
+  `/site-logo`), and whether the public surveys page exists. Switched off,
+  `/<lang>/surveys` answers 404 and is linked nowhere (header, front page,
+  sitemap).
+
+The instance seed in `config/instance.php` only fills these the first time;
+what an admin saved is never overwritten by a deployment or a newer seed.
+
 ## Sending e-mail
 
 The application sends plain-text e-mail (for example to verify an address)

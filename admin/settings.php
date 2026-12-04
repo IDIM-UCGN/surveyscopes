@@ -38,9 +38,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $error = 'settings.invalid_mail_from';
     }
 
+    // A new logo is stored first: if it is refused, nothing else is saved either.
+    $logo = $_FILES['logo'] ?? null;
+    if ($error === null && is_array($logo) && ($logo['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+        $problem = site_logo_store($logo);
+        if ($problem !== null) {
+            $error = 'settings.' . $problem;
+        }
+    } elseif ($error === null && ($_POST['remove_logo'] ?? '') === '1') {
+        site_logo_remove();
+    }
+
     if ($error !== null) {
         flash('error', $error);
     } else {
+        Settings::set('show_survey_list', ($_POST['show_survey_list'] ?? '') === '1');
         Settings::set('site_name', $cleanName);
         if (trim((string) $mailFrom) === '') {
             Settings::delete('mail_from'); // back to config mail.from
@@ -64,6 +76,9 @@ render('admin/settings', [
     'mailFrom' => is_string($storedFrom) ? $storedFrom : '',
     'configFrom' => is_string(config('mail.from')) ? (string) config('mail.from') : '',
     'effectiveFrom' => mail_from(),
+    'surveysEnabled' => surveys_page_enabled(),
+    'logoUrl' => site_logo_url(),
+    'hasLogo' => site_logo_file() !== null,
     'error' => is_string($error) ? $error : null,
     'notice' => is_string($notice) ? $notice : null,
 ]);

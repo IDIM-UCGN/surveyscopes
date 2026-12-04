@@ -19,7 +19,7 @@ render('front', [
     'headline' => $front['title'] ?? tr('front.headline'),
     'intro' => $parts[0],
     'more' => $parts[1] ?? '',
-    'showSurveyList' => (bool) setting('show_survey_list', true),
+    'showSurveyList' => surveys_page_enabled(),
     'jsonLd' => [
         '@context' => 'https://schema.org',
         '@type' => 'WebSite',

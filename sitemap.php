@@ -5,8 +5,8 @@ declare(strict_types=1);
 require __DIR__ . '/src/bootstrap.php';
 set_locale(default_locale());
 
-// Imprint and privacy are noindex and therefore not listed.
-$pages = ['index', 'surveys'];
+// Imprint and privacy are noindex and therefore not listed; the surveys page only while it is on.
+$pages = surveys_page_enabled() ? ['index', 'surveys'] : ['index'];
 
 header('Content-Type: application/xml; charset=utf-8');
 echo '<?xml version="1.0" encoding="UTF-8"?>', "\n";

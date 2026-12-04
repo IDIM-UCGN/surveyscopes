@@ -196,3 +196,10 @@ body {
 .user-menu-list button:focus-visible {
     background: var(--ss-green-soft);
 }
+
+/* Site logo in the header: fixed height, any width (uploaded logos need not be square) */
+.site-logo {
+    height: 32px;
+    width: auto;
+    max-width: 12rem;
+}

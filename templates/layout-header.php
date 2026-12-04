@@ -68,13 +68,15 @@ if (str_starts_with($ogImage, '/')) {
     <nav class="navbar navbar-expand" aria-label="<?= e($siteName) ?>">
         <div class="container flex-wrap gap-2">
             <a class="navbar-brand site-brand me-auto" href="<?= e(url()) ?>">
-                <img src="/assets/img/logo.svg" alt="" width="32" height="32">
+                <img src="<?= e(site_logo_url()) ?>" alt="" height="32" class="site-logo">
                 <span><?= e($siteName) ?></span>
             </a>
             <ul class="navbar-nav align-items-center gap-2">
+<?php if (surveys_page_enabled()): ?>
                 <li class="nav-item">
                     <a class="nav-link<?= current_page() === 'surveys' ? ' active' : '' ?>" href="<?= e(url('surveys')) ?>"<?= current_page() === 'surveys' ? ' aria-current="page"' : '' ?>><?= t('surveys.title') ?></a>
                 </li>
+<?php endif; ?>
 <?php if (($headerUser ?? null) === null): ?>
 <?php if (current_page() !== 'login'): ?>
                 <li class="nav-item">

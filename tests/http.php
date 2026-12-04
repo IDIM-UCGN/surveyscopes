@@ -63,10 +63,25 @@ function http_start(int $port): mixed
  * One request. $jar is the cookie jar (name => value), updated from Set-Cookie.
  * Returns ['status' => int, 'headers' => name (lower case) => list of values, 'body' => string].
  */
-function http_request(string $method, string $path, array $form = [], array &$jar = [], array $headers = []): array
+function http_request(string $method, string $path, array $form = [], array &$jar = [], array $headers = [], array $files = []): array
 {
     $port = (int) $GLOBALS['ss_http']['port'];
     $body = $form !== [] ? http_build_query($form) : '';
+    $contentType = 'application/x-www-form-urlencoded';
+    if ($files !== []) {
+        // multipart/form-data: $files maps a field name to [file name, content, type]
+        $boundary = '----ssTest' . bin2hex(random_bytes(8));
+        $body = '';
+        foreach ($form as $name => $value) {
+            $body .= '--' . $boundary . "\r\n" . 'Content-Disposition: form-data; name="' . $name . '"' . "\r\n\r\n" . $value . "\r\n";
+        }
+        foreach ($files as $name => [$fileName, $content, $type]) {
+            $body .= '--' . $boundary . "\r\n" . 'Content-Disposition: form-data; name="' . $name . '"; filename="' . $fileName . '"' . "\r\n"
+                . 'Content-Type: ' . $type . "\r\n\r\n" . $content . "\r\n";
+        }
+        $body .= '--' . $boundary . "--\r\n";
+        $contentType = 'multipart/form-data; boundary=' . $boundary;
+    }
     $lines = [$method . ' ' . $path . ' HTTP/1.0', 'Host: 127.0.0.1:' . $port, 'Connection: close'];
     if ($jar !== []) {
         $lines[] = 'Cookie: ' . implode('; ', array_map(static fn ($k, $v): string => $k . '=' . $v, array_keys($jar), $jar));
@@ -75,7 +90,7 @@ function http_request(string $method, string $path, array $form = [], array &$ja
         $lines[] = $header;
     }
     if ($body !== '') {
-        $lines[] = 'Content-Type: application/x-www-form-urlencoded';
+        $lines[] = 'Content-Type: ' . $contentType;
         $lines[] = 'Content-Length: ' . strlen($body);
     }
     $socket = @fsockopen('127.0.0.1', $port, $errno, $errstr, 5);
@@ -1140,6 +1155,128 @@ test('HTTP: a failing audit write does not stop the action', function (): void {
         db()->exec('RENAME TABLE audit_log_hidden TO audit_log');
     }
     same(200, http_request('GET', $path, [], $jar)['status'], 'the member page still works');
+});
+
+test('HTTP: admin edits the front page, imprint and privacy per language', function (): void {
+    [$jar] = http_admin_session('content-admin@example.org');
+    $saved = db()->query("SELECT page_key, locale, title, body, meta_description, source, updated_at FROM page_translations")->fetchAll();
+    try {
+        $editor = http_request('GET', '/en/admin/pages?page=front&locale=en', [], $jar);
+        same(200, $editor['status'], 'content page');
+        foreach (['Front page', 'Imprint', 'Privacy'] as $tab) {
+            ok(str_contains($editor['body'], '>' . $tab . '</a>'), 'tab ' . $tab);
+        }
+        $csrf = http_csrf($editor['body']);
+        $r = http_request('POST', '/en/admin/pages?page=front&locale=en', ['_csrf' => $csrf, 'title' => 'Admin Headline',
+            'body' => "Admin intro text.\n\n## Below\nMore <b>text</b>.", 'meta_description' => 'Admin meta'], $jar);
+        same([303, '/en/admin/pages?page=front&locale=en'], [$r['status'], http_location($r)], 'save: PRG');
+        same('The page has been saved.', http_alert(http_request('GET', '/en/admin/pages?page=front&locale=en', [], $jar)['body']), 'saved message');
+        $home = http_request('GET', '/en/', [], $jar)['body'];
+        ok(str_contains($home, 'Admin Headline') && str_contains($home, 'Admin intro text.'), 'front page shows the new headline and intro');
+        ok(str_contains($home, '&lt;b&gt;text&lt;/b&gt;') && !str_contains($home, '<b>text</b>'), 'HTML in the text is escaped');
+        same('admin', Pages::find('front', 'en')['source'] ?? null, 'stored as an admin edit (a newer seed never overwrites it)');
+
+        $csrf = http_csrf(http_request('GET', '/en/admin/pages?page=imprint&locale=de', [], $jar)['body']);
+        http_request('POST', '/en/admin/pages?page=imprint&locale=de', ['_csrf' => $csrf, 'title' => 'Impressum Admin', 'body' => 'Verantwortlich: Admin', 'meta_description' => ''], $jar);
+        ok(str_contains(http_request('GET', '/de/imprint', [], $jar)['body'], 'Verantwortlich: Admin'), 'German imprint changed');
+        same(null, Pages::find('imprint', 'en') === null ? null : (Pages::find('imprint', 'en')['body'] === 'Verantwortlich: Admin' ? 'changed' : null), 'the English imprint is not touched');
+
+        $csrf = http_csrf(http_request('GET', '/en/admin/pages?page=privacy&locale=en', [], $jar)['body']);
+        $r = http_request('POST', '/en/admin/pages?page=privacy&locale=en', ['_csrf' => $csrf, 'title' => str_repeat('x', 201), 'body' => 'b', 'meta_description' => ''], $jar);
+        same(303, $r['status'], 'too long: PRG');
+        $page = http_request('GET', '/en/admin/pages?page=privacy&locale=en', [], $jar)['body'];
+        ok(str_contains((string) http_alert($page), 'too long'), 'too long: message');
+        ok(Pages::find('privacy', 'en') === null || Pages::find('privacy', 'en')['body'] !== 'b', 'too long: nothing saved');
+
+        same(200, http_request('GET', '/en/admin/pages?page=nope&locale=xx', [], $jar)['status'], 'unknown page or language: falls back to the front page');
+        $csrfPost = http_request('POST', '/en/admin/pages?page=front&locale=en', ['title' => 'x', 'body' => 'y'], $jar);
+        same(400, $csrfPost['status'], 'POST without CSRF token');
+    } finally {
+        db()->exec('DELETE FROM page_translations');
+        $insert = db()->prepare('INSERT INTO page_translations (page_key, locale, title, body, meta_description, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($saved as $row) {
+            $insert->execute([$row['page_key'], $row['locale'], $row['title'], $row['body'], $row['meta_description'], $row['source'], $row['updated_at']]);
+        }
+    }
+    http_person('content-member@example.org', false);
+    $member = [];
+    http_login($member, 'content-member@example.org');
+    same(403, http_request('GET', '/en/admin/pages', [], $member)['status'], 'members without the admin flag: 403');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: the public surveys page can be switched off and is then not linked anywhere', function (): void {
+    [$jar] = http_admin_session('surveys-admin@example.org');
+    $prefs = static function (array &$jar, bool $on): void {
+        $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+        $form = ['_csrf' => http_csrf($page), 'action' => 'save', 'site_name' => site_name(), 'mail_from' => ''];
+        if ($on) {
+            $form['show_survey_list'] = '1';
+        }
+        same(303, http_request('POST', '/en/admin/settings', $form, $jar)['status'], 'preferences saved (' . ($on ? 'on' : 'off') . ')');
+    };
+    try {
+        $prefs($jar, false);
+        $visitor = [];
+        same(404, http_request('GET', '/en/surveys', [], $visitor)['status'], 'off: the surveys page does not exist');
+        same(404, http_request('GET', '/de/surveys', [], $visitor)['status'], 'off: also in German');
+        $home = http_request('GET', '/en/', [], $visitor)['body'];
+        ok(!str_contains($home, 'href="/en/surveys"'), 'off: no link on the front page or in the header');
+        ok(!str_contains(http_request('GET', '/sitemap.xml', [], $visitor)['body'], '/surveys<'), 'off: not in the sitemap');
+        ok(!str_contains(http_request('GET', '/en/admin/settings', [], $jar)['body'], 'name="show_survey_list" value="1" checked'), 'off: the switch shows off');
+
+        $prefs($jar, true);
+        same(200, http_request('GET', '/en/surveys', [], $visitor)['status'], 'on again: the page exists');
+        ok(str_contains(http_request('GET', '/en/', [], $visitor)['body'], 'href="/en/surveys"'), 'on again: linked');
+        ok(str_contains(http_request('GET', '/sitemap.xml', [], $visitor)['body'], '/en/surveys<'), 'on again: in the sitemap');
+    } finally {
+        Settings::delete('show_survey_list');
+    }
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: logo upload (PNG, JPEG, WebP only), shown in the header, served by /site-logo, removable', function (): void {
+    [$jar] = http_admin_session('logo-admin@example.org');
+    $png = (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+    $form = static function (array &$jar, array $extra = []): array {
+        $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+        return ['_csrf' => http_csrf($page), 'action' => 'save', 'site_name' => site_name(), 'mail_from' => '', 'show_survey_list' => '1'] + $extra;
+    };
+    try {
+        $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+        ok(str_contains($page, 'enctype="multipart/form-data"'), 'the preferences form can upload a file');
+        ok(str_contains(http_request('GET', '/en/', [], $jar)['body'], 'src="/assets/img/logo.svg"'), 'default logo first');
+
+        $r = http_request('POST', '/en/admin/settings', $form($jar), $jar, [], ['logo' => ['evil.png', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'image/png']]);
+        same(303, $r['status'], 'SVG disguised as PNG: PRG');
+        ok(str_contains((string) http_alert(http_request('GET', '/en/admin/settings', [], $jar)['body']), 'must be a PNG, JPEG or WebP'), 'refused by its content, not its name');
+        same(null, site_logo_file(), 'nothing stored');
+
+        $r = http_request('POST', '/en/admin/settings', $form($jar), $jar, [], ['logo' => ['logo.png', $png, 'image/png']]);
+        same(303, $r['status'], 'PNG: PRG');
+        settings_all(true);
+        $file = site_logo_file();
+        ok($file !== null && preg_match('/\Alogo-[0-9a-f]{16}\.png\z/', $file) === 1, 'stored under a random name');
+        $home = http_request('GET', '/en/', [], $jar)['body'];
+        ok(preg_match('#<img src="/site-logo\?v=[0-9a-f]{12}" alt="" height="32" class="site-logo">#', $home) === 1, 'the header shows the uploaded logo');
+        $visitor = [];
+        $logo = http_request('GET', '/site-logo?v=1', [], $visitor);
+        same([200, ['image/png']], [$logo['status'], $logo['headers']['content-type'] ?? null], '/site-logo serves it as image/png');
+        same($png, $logo['body'], 'the same bytes');
+        same(false, isset($logo['headers']['set-cookie']), 'no cookie');
+        same(404, http_request('GET', '/uploads/' . $file, [], $visitor)['status'], 'uploads/ itself is not reachable');
+
+        http_request('POST', '/en/admin/settings', $form($jar, ['remove_logo' => '1']), $jar);
+        settings_all(true);
+        same(null, site_logo_file(), 'removed');
+        ok(!http_file_exists(SS_ROOT . '/uploads/' . $file), 'and the file deleted');
+        ok(str_contains(http_request('GET', '/en/', [], $jar)['body'], 'src="/assets/img/logo.svg"'), 'default logo again');
+        same(302, http_request('GET', '/site-logo', [], $visitor)['status'], 'without a logo /site-logo redirects to the default');
+    } finally {
+        site_logo_remove();
+        Settings::delete('show_survey_list');
+    }
+    db()->exec('DELETE FROM login_attempts');
 });
 
 foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 /**
  * @var string $siteName @var string $mailFrom (admin setting, '' = none)
  * @var string $configFrom (config mail.from) @var ?string $effectiveFrom
+ * @var bool $surveysEnabled @var string $logoUrl @var bool $hasLogo
  * @var ?string $error @var ?string $notice
  */
 ?>
@@ -18,13 +19,32 @@ declare(strict_types=1);
 <?php if ($error !== null): ?>
             <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>
-            <form method="post" action="<?= e(url('admin/settings')) ?>" class="mb-5">
+            <form method="post" action="<?= e(url('admin/settings')) ?>" class="mb-5" enctype="multipart/form-data">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="save">
                 <div class="mb-3">
                     <label class="form-label" for="settings-site-name"><?= t('settings.site_name') ?></label>
                     <input class="form-control" type="text" id="settings-site-name" name="site_name" value="<?= e($siteName) ?>" maxlength="100" required>
                     <div class="form-text"><?= t('settings.site_name_help') ?></div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="settings-logo"><?= t('settings.logo') ?></label>
+                    <div class="d-flex align-items-center gap-3 mb-2">
+                        <img src="<?= e($logoUrl) ?>" alt="" height="48" class="border rounded p-1 bg-white">
+<?php if ($hasLogo): ?>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="settings-remove-logo" name="remove_logo" value="1">
+                            <label class="form-check-label" for="settings-remove-logo"><?= t('settings.remove_logo') ?></label>
+                        </div>
+<?php endif; ?>
+                    </div>
+                    <input class="form-control" type="file" id="settings-logo" name="logo" accept="image/png,image/jpeg,image/webp">
+                    <div class="form-text"><?= t('settings.logo_help') ?></div>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="settings-surveys" name="show_survey_list" value="1"<?= $surveysEnabled ? ' checked' : '' ?>>
+                    <label class="form-check-label" for="settings-surveys"><?= t('settings.surveys_page') ?></label>
+                    <div class="form-text"><?= t('settings.surveys_page_help') ?></div>
                 </div>
                 <div class="mb-4">
                     <label class="form-label" for="settings-mail-from"><?= t('settings.mail_from') ?></label>
