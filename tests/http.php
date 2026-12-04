@@ -198,7 +198,7 @@ test('HTTP: public pages set no cookie; robots.txt lists the account pages', fun
         ok(str_contains($robots, 'Disallow: /*/' . $account . "\n"), 'Disallow for ' . $account);
     }
     $home = http_request('GET', '/en/', [], $jar)['body'];
-    ok(str_contains($home, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'sign-in button in the header');
+    ok(str_contains($home, 'class="btn btn-sm btn-soft" href="/en/login"'), 'sign-in button in the header');
 });
 
 test('HTTP: login page', function (): void {
@@ -436,12 +436,12 @@ test('HTTP: header: sign-in button when signed out, user menu when signed in; fr
     $jar = [];
     $home = http_request('GET', '/en/', [], $jar);
     same(1, substr_count($home['body'], 'href="/en/login"'), 'one sign-in link: the header button (not in the hero, not in the footer)');
-    ok(str_contains($home['body'], 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'sign-in button in the header');
+    ok(str_contains($home['body'], 'class="btn btn-sm btn-soft" href="/en/login"'), 'sign-in button in the header');
     ok(!str_contains($home['body'], 'user-menu'), 'no user menu when signed out');
     ok(!str_contains($home['body'], 'There are no public surveys'), 'no survey list on the front page');
     same(false, isset($home['headers']['set-cookie']), 'still no cookie for visitors');
     $loginPage = http_request('GET', '/en/login', [], $jar)['body'];
-    same(0, substr_count($loginPage, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'no sign-in button in the header of the login page itself');
+    same(0, substr_count($loginPage, 'class="btn btn-sm btn-soft" href="/en/login"'), 'no sign-in button in the header of the login page itself');
 
     $menuAdminId = http_person('menu-admin@example.org', true);
     Members::setDisplayName($menuAdminId, 'Mia Menu');
@@ -450,8 +450,8 @@ test('HTTP: header: sign-in button when signed out, user menu when signed in; fr
     foreach (['/en/', '/en/surveys', '/en/imprint', '/en/admin'] as $path) {
         $page = http_request('GET', $path, [], $admin)['body'];
         ok(str_contains($page, '<details class="user-menu">'), 'user menu on ' . $path);
-        ok(str_contains($page, '>Mia Menu</summary>'), 'with the full name on ' . $path);
-        ok(!str_contains($page, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'no sign-in button on ' . $path);
+        ok(str_contains($page, '<span class="user-chip-name">Mia Menu</span>'), 'with the full name on ' . $path);
+        ok(!str_contains($page, 'class="btn btn-sm btn-soft" href="/en/login"'), 'no sign-in button on ' . $path);
     }
     $page = http_request('GET', '/en/', [], $admin)['body'];
     ok(str_contains($page, '<li><a href="/en/admin">Dashboard</a></li>'), 'admin: overview link');
@@ -463,7 +463,7 @@ test('HTTP: header: sign-in button when signed out, user menu when signed in; fr
     $member = [];
     http_login($member, 'menu-member@example.org');
     $page = http_request('GET', '/en/', [], $member)['body'];
-    ok(str_contains($page, '>menu-member@example.org</summary>'), 'no name: the e-mail address is shown');
+    ok(str_contains($page, '<span class="user-chip-name">menu-member@example.org</span>'), 'no name: the e-mail address is shown');
     ok(!str_contains($page, 'href="/en/admin"'), 'member without admin flag: no overview link');
     $logout = http_request('POST', '/en/logout', ['_csrf' => http_csrf($page)], $member);
     same(303, $logout['status'], 'sign out from the menu works');
@@ -1276,6 +1276,65 @@ test('HTTP: logo upload (PNG, JPEG, WebP only), shown in the header, served by /
         site_logo_remove();
         Settings::delete('show_survey_list');
     }
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: signed-in area: sidebar layout, website tabs, line above the headline, dashboard numbers', function (): void {
+    [$jar, $adminId] = http_admin_session('layout-admin@example.org');
+    Members::setDisplayName($adminId, 'Lara Layout');
+    foreach (['/en/admin', '/en/admin/members', '/en/admin/settings', '/en/admin/pages?page=imprint&locale=en', '/en/password-change'] as $path) {
+        $page = http_request('GET', $path, [], $jar);
+        same(200, $page['status'], $path);
+        ok(str_contains($page['body'], '<aside class="admin-sidebar"'), 'sidebar on ' . $path);
+        ok(str_contains($page['body'], '<span class="avatar" aria-hidden="true">LL</span>'), 'account menu with initials on ' . $path);
+        ok(!str_contains($page['body'], '<footer class="site-footer'), 'no public footer on ' . $path);
+    }
+    $settings = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+    ok(str_contains($settings, 'class="side-link active" href="/en/admin/settings"'), 'website is the active sidebar item');
+    foreach (['General', 'Front page', 'Imprint', 'Privacy'] as $tab) {
+        ok(str_contains($settings, '>' . $tab . '</a>'), 'website tab ' . $tab);
+    }
+    $pages = http_request('GET', '/en/admin/pages?page=front&locale=de', [], $jar)['body'];
+    ok(str_contains($pages, 'class="side-link active" href="/en/admin/settings"'), 'content pages belong to the same sidebar item');
+    same(1, substr_count($pages, 'href="/en/admin/settings"') - 1, 'one website entry in the sidebar, plus the General tab');
+
+    $public = http_request('GET', '/en/', [], $jar)['body'];
+    ok(!str_contains($public, 'admin-sidebar') && str_contains($public, '<footer class="site-footer'), 'public pages keep the public layout');
+
+    $dashboard = http_request('GET', '/en/admin', [], $jar)['body'];
+    ok(preg_match('#<small>Members</small><b>\d+</b>#', $dashboard) === 1, 'dashboard: number of members');
+    ok(preg_match('#<small>Pending admins</small><b>\d+</b>#', $dashboard) === 1, 'dashboard: pending admins');
+
+    $saved = db()->query("SELECT page_key, locale, title, body, meta_description, source, updated_at FROM page_translations")->fetchAll();
+    try {
+        $csrf = http_csrf($pages);
+        http_request('POST', '/en/admin/pages?page=front&locale=de', ['_csrf' => $csrf, 'eyebrow' => 'Universität zu Köln · Open Source',
+            'title' => 'Umfragen', 'body' => 'Einleitung.', 'meta_description' => ''], $jar);
+        $de = http_request('GET', '/de/', [], $jar)['body'];
+        ok(str_contains($de, '<span class="hero-eyebrow">Universität zu Köln · Open Source</span>'), 'German line above the headline');
+        $csrf = http_csrf(http_request('GET', '/en/admin/pages?page=front&locale=en', [], $jar)['body']);
+        http_request('POST', '/en/admin/pages?page=front&locale=en', ['_csrf' => $csrf, 'eyebrow' => 'University of Cologne · Open Source',
+            'title' => 'Surveys', 'body' => 'Intro.', 'meta_description' => ''], $jar);
+        ok(str_contains(http_request('GET', '/en/', [], $jar)['body'], '<span class="hero-eyebrow">University of Cologne · Open Source</span>'), 'English line above the headline');
+        ok(str_contains(http_request('GET', '/de/', [], $jar)['body'], 'Universität zu Köln · Open Source'), 'the German one is kept');
+        $csrf = http_csrf(http_request('GET', '/en/admin/pages?page=front&locale=en', [], $jar)['body']);
+        http_request('POST', '/en/admin/pages?page=front&locale=en', ['_csrf' => $csrf, 'eyebrow' => '', 'title' => 'Surveys', 'body' => 'Intro.', 'meta_description' => ''], $jar);
+        ok(!str_contains(http_request('GET', '/en/', [], $jar)['body'], 'hero-eyebrow">University'), 'emptied: not shown');
+    } finally {
+        Settings::delete('front_eyebrow');
+        db()->exec('DELETE FROM page_translations');
+        $insert = db()->prepare('INSERT INTO page_translations (page_key, locale, title, body, meta_description, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($saved as $row) {
+            $insert->execute([$row['page_key'], $row['locale'], $row['title'], $row['body'], $row['meta_description'], $row['source'], $row['updated_at']]);
+        }
+    }
+
+    http_person('layout-member@example.org', false);
+    $member = [];
+    http_login($member, 'layout-member@example.org');
+    $page = http_request('GET', '/en/password-change', [], $member)['body'];
+    ok(str_contains($page, '<aside class="admin-sidebar"'), 'members also get the signed-in layout for their account');
+    ok(!str_contains($page, 'href="/en/admin/members"') && !str_contains($page, 'admin-search'), 'but no administration items and no member search');
     db()->exec('DELETE FROM login_attempts');
 });
 

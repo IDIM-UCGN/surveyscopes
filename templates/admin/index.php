@@ -2,21 +2,22 @@
 
 declare(strict_types=1);
 
-/** @var array $user The signed-in user, see current_user() */
+/** @var array $user The signed-in user, see current_user() @var array $stats see Members::stats() */
 $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no');
 ?>
-<main class="container py-5">
-    <h1 class="display-6 fw-bold mb-2"><?= t('admin.title') ?></h1>
-    <p class="lead mb-4"><?= t('admin.signed_in_as', ['{email}' => (string) ($user['display_name'] ?? '') !== '' ? $user['display_name'] . ' <' . $user['email'] . '>' : (string) $user['email']]) ?></p>
+<main class="admin-page">
+    <h1 class="admin-title"><?= t('admin.title') ?></h1>
+    <p class="admin-sub"><?= t('admin.signed_in_as', ['{email}' => user_label($user)]) ?></p>
 
-    <div class="d-flex flex-wrap gap-2 mb-4">
-        <a class="btn btn-outline-secondary" href="<?= e(url('admin/members')) ?>"><?= t('members.title') ?></a>
-        <a class="btn btn-outline-secondary" href="<?= e(url('admin/pages')) ?>"><?= t('pages.title') ?></a>
-        <a class="btn btn-outline-secondary" href="<?= e(url('admin/settings')) ?>"><?= t('settings.title') ?></a>
-        <a class="btn btn-outline-secondary" href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a>
+    <div class="stat-grid mb-4">
+        <a class="stat-card" href="<?= e(url('admin/members')) ?>"><small><?= t('admin.stats.members') ?></small><b><?= (int) ($stats['members'] ?? 0) ?></b></a>
+        <div class="stat-card"><small><?= t('admin.stats.registered') ?></small><b><?= (int) ($stats['registered'] ?? 0) ?></b></div>
+        <div class="stat-card"><small><?= t('admin.stats.pending_admins') ?></small><b><?= (int) ($stats['pending_admins'] ?? 0) ?></b></div>
+        <div class="stat-card"><small><?= t('admin.stats.creators') ?></small><b><?= (int) ($stats['creators'] ?? 0) ?></b></div>
     </div>
 
-    <h2 class="h5"><?= t('admin.account') ?></h2>
+    <div class="card card-body">
+    <h2 class="h6 fw-semibold mb-3"><?= t('admin.account') ?></h2>
     <dl class="row mb-4">
         <dt class="col-sm-4"><?= t('setup.display_name') ?></dt>
         <dd class="col-sm-8"><?= e((string) ($user['display_name'] ?? '')) ?: '–' ?></dd>
@@ -32,8 +33,5 @@ $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no')
         <dd class="col-sm-8"><?= t('admin.survey_roles_none') ?></dd>
     </dl>
 
-    <form method="post" action="<?= e(url('logout')) ?>">
-        <?= csrf_field() ?>
-        <button class="btn btn-primary" type="submit"><?= t('logout.submit') ?></button>
-    </form>
+    </div>
 </main>

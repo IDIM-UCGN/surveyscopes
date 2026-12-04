@@ -24,6 +24,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 $error = take_flash('error');
 $notice = take_flash('notice');
 render('password-change', $page + [
+    'adminLayout' => true,
     'user' => $user,
     'error' => is_string($error) ? $error : null,
     'notice' => is_string($notice) ? $notice : null,

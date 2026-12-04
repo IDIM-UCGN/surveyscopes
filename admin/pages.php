@@ -18,23 +18,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $title = trim($field('title'));
     $body = trim($field('body'));
     $meta = trim($field('meta_description'));
+    $eyebrow = trim(str_replace("\n", ' ', $field('eyebrow')));
 
     $error = null;
-    foreach ([$title, $body, $meta] as $value) {
+    foreach ([$title, $body, $meta, $eyebrow] as $value) {
         if (!mb_check_encoding($value, 'UTF-8') || preg_match('/[^\P{C}\n\t]/u', $value) === 1) {
             $error = 'pages.invalid';
         }
     }
     if ($error === null && (mb_strlen($title, 'UTF-8') > Pages::TITLE_MAX || mb_strlen($meta, 'UTF-8') > Pages::META_MAX
-        || mb_strlen($body, 'UTF-8') > Pages::BODY_MAX)) {
+        || mb_strlen($body, 'UTF-8') > Pages::BODY_MAX || mb_strlen($eyebrow, 'UTF-8') > 120)) {
         $error = 'pages.too_long';
     }
     if ($error !== null) {
         flash('error', $error);
         flash('page_old', ['page' => $pageKey, 'locale' => $locale, 'title' => mb_substr($title, 0, Pages::TITLE_MAX, 'UTF-8'),
-            'body' => mb_substr($body, 0, Pages::BODY_MAX, 'UTF-8'), 'meta_description' => mb_substr($meta, 0, Pages::META_MAX, 'UTF-8')]);
+            'body' => mb_substr($body, 0, Pages::BODY_MAX, 'UTF-8'), 'meta_description' => mb_substr($meta, 0, Pages::META_MAX, 'UTF-8'),
+            'eyebrow' => mb_substr($eyebrow, 0, 120, 'UTF-8')]);
     } else {
         Pages::save($pageKey, $locale, $title, $body, $meta);
+        if ($pageKey === 'front') {
+            // The line above the headline is a setting per language: {"de": "…", "en": "…"}.
+            $raw = settings_all()['front_eyebrow'] ?? null;
+            $lines = is_array($raw) ? $raw : [];
+            if ($eyebrow === '') {
+                unset($lines[$locale]);
+            } else {
+                $lines[$locale] = $eyebrow;
+            }
+            $lines === [] ? Settings::delete('front_eyebrow') : Settings::set('front_eyebrow', $lines);
+        }
         flash('notice', 'pages.saved');
     }
     header('Location: ' . $self, true, 303);
@@ -47,7 +60,7 @@ $old = is_array($old) && ($old['page'] ?? null) === $pageKey && ($old['locale'] 
 $error = take_flash('error');
 $notice = take_flash('notice');
 render('admin/pages', [
-    'pageTitle' => tr('pages.title'),
+    'pageTitle' => tr('admin.nav.website'),
     'noIndex' => true,
     'noFollow' => true,
     'pageKey' => $pageKey,
@@ -55,6 +68,7 @@ render('admin/pages', [
     'title' => (string) ($old['title'] ?? $stored['title'] ?? ''),
     'body' => (string) ($old['body'] ?? $stored['body'] ?? ''),
     'metaDescription' => (string) ($old['meta_description'] ?? $stored['meta_description'] ?? ''),
+    'eyebrow' => (string) ($old['eyebrow'] ?? (is_array(settings_all()['front_eyebrow'] ?? null) ? (settings_all()['front_eyebrow'][$locale] ?? '') : '')),
     'error' => is_string($error) ? $error : null,
     'notice' => is_string($notice) ? $notice : null,
 ]);

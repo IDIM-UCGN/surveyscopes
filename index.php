@@ -20,6 +20,8 @@ render('front', [
     'intro' => $parts[0],
     'more' => $parts[1] ?? '',
     'showSurveyList' => surveys_page_enabled(),
+    // Short line above the headline, per language (Website -> Front page), e.g. the institution.
+    'eyebrow' => is_string(setting('front_eyebrow')) ? (string) setting('front_eyebrow') : '',
     'jsonLd' => [
         '@context' => 'https://schema.org',
         '@type' => 'WebSite',

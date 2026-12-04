@@ -68,6 +68,24 @@ final class Members
 
     public const PER_PAGE = 50;
 
+    /** Admin flag set, active, no account yet. */
+    public static function countPendingAdmins(): int
+    {
+        return (int) db()->query("SELECT COUNT(*) FROM members m LEFT JOIN users u ON u.member_id = m.id
+            WHERE m.is_admin = 1 AND m.status = 'active' AND u.id IS NULL")->fetchColumn();
+    }
+
+    /** Numbers for the dashboard: members, registered, pending_admins, creators. */
+    public static function stats(): array
+    {
+        $row = db()->query("SELECT COUNT(*) AS members,
+                SUM(u.id IS NOT NULL) AS registered,
+                SUM(m.is_admin = 1 AND m.status = 'active' AND u.id IS NULL) AS pending_admins,
+                SUM(m.create_surveys_allowed = 1 OR m.is_admin = 1) AS creators
+            FROM members m LEFT JOIN users u ON u.member_id = m.id")->fetch();
+        return array_map(static fn ($v): int => (int) $v, is_array($row) ? $row : []);
+    }
+
     /**
      * One page of members, ordered by e-mail, optionally filtered by a search
      * text (part of the e-mail address or of the name). Rows carry 'has_account'

@@ -13,4 +13,5 @@ render('admin/index', [
     'noIndex' => true,
     'noFollow' => true,
     'user' => $user,
+    'stats' => Members::stats(),
 ]);

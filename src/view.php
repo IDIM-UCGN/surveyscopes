@@ -57,9 +57,31 @@ function render(string $template, array $vars = [], int $status = 200): void
         }
     }
     extract($vars, EXTR_SKIP);
-    require SS_ROOT . '/templates/layout-header.php';
+    // Administration and account pages use the layout with the sidebar.
+    $layout = str_starts_with($template, 'admin/') || ($vars['adminLayout'] ?? false) === true ? 'admin-layout' : 'layout';
+    require SS_ROOT . '/templates/' . $layout . '-header.php';
     require SS_ROOT . '/templates/' . $template . '.php';
-    require SS_ROOT . '/templates/layout-footer.php';
+    require SS_ROOT . '/templates/' . $layout . '-footer.php';
+}
+
+/** Name shown for a member: the full name, else the e-mail address. */
+function user_label(array $user): string
+{
+    $name = $user['display_name'] ?? null;
+    return is_string($name) && $name !== '' ? $name : (string) ($user['email'] ?? '');
+}
+
+/** Initials for the avatar: first letters of the first and last word of the name, else of the e-mail address. */
+function user_initials(array $user): string
+{
+    $name = $user['display_name'] ?? null;
+    if (is_string($name) && trim($name) !== '') {
+        $words = preg_split('/\s+/u', trim($name)) ?: [];
+        $first = mb_substr((string) ($words[0] ?? ''), 0, 1, 'UTF-8');
+        $last = count($words) > 1 ? mb_substr((string) end($words), 0, 1, 'UTF-8') : '';
+        return mb_strtoupper($first . $last, 'UTF-8');
+    }
+    return mb_strtoupper(mb_substr((string) ($user['email'] ?? '?'), 0, 1, 'UTF-8'), 'UTF-8');
 }
 
 /** Render the 404 page and stop. */

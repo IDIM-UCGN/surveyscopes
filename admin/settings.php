@@ -69,7 +69,7 @@ $error = take_flash('error');
 $notice = take_flash('notice');
 $storedFrom = setting('mail_from');
 render('admin/settings', [
-    'pageTitle' => tr('settings.title'),
+    'pageTitle' => tr('admin.nav.website'),
     'noIndex' => true,
     'noFollow' => true,
     'siteName' => site_name(),

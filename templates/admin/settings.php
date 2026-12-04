@@ -9,17 +9,19 @@ declare(strict_types=1);
  * @var ?string $error @var ?string $notice
  */
 ?>
-<main class="container py-5">
+<main class="admin-page">
+    <h1 class="admin-title"><?= t('admin.nav.website') ?></h1>
+    <p class="admin-sub"><?= t('admin.website_intro') ?></p>
+<?php $websiteTab = 'general'; $websiteLocale = null; require SS_ROOT . '/templates/partials/website-tabs.php'; ?>
     <div class="row">
         <div class="col-lg-8">
-            <h1 class="display-6 fw-bold mb-4"><?= t('settings.title') ?></h1>
 <?php if ($notice !== null): ?>
             <div class="alert alert-success" role="status"><?= t($notice) ?></div>
 <?php endif; ?>
 <?php if ($error !== null): ?>
             <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>
-            <form method="post" action="<?= e(url('admin/settings')) ?>" class="mb-5" enctype="multipart/form-data">
+            <form method="post" action="<?= e(url('admin/settings')) ?>" class="card card-body mb-4" enctype="multipart/form-data">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="save">
                 <div class="mb-3">
@@ -61,7 +63,7 @@ declare(strict_types=1);
 <?php else: ?>
             <p><?= t('settings.no_sender') ?></p>
 <?php endif; ?>
-            <form method="post" action="<?= e(url('admin/settings')) ?>">
+            <form method="post" action="<?= e(url('admin/settings')) ?>" class="card card-body">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="test_mail">
                 <button class="btn btn-outline-secondary" type="submit"<?= $effectiveFrom === null ? ' disabled' : '' ?>><?= t('settings.test_submit') ?></button>
