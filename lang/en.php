@@ -31,7 +31,6 @@ return [
     'footer.language_go' => 'Go',
     'front.features' => 'Features',
     'footer.powered' => 'Powered by SurveyScopes',
-    'footer.login' => 'Sign in',
 
     '400.title' => 'Request could not be verified',
     '400.text' => 'The form has expired or was not sent from this site. Please go back, reload the page and try again.',
@@ -152,7 +151,6 @@ return [
     'members.unknown' => 'This member does not exist.',
     'members.you' => 'you',
 
-    'front.sign_in' => 'Sign in',
     'login.forgot' => 'Forgot your password?',
     'login.no_account' => 'No account yet?',
     'login.register' => 'Create an account',
@@ -231,6 +229,8 @@ return [
     'settings.test_failed' => 'The test e-mail could not be sent. Please check the sender address and the mail setup of the server.',
     'settings.test_subject' => 'Test e-mail – {site}',
     'settings.test_body' => "This is a test message from {site}.\n\nSender address: {from}\n\nIf you can read this, sending e-mail works.",
+
+    'menu.account' => 'Account menu',
 
     '404.title' => 'Page not found',
     '404.text' => 'The page you are looking for does not exist or has been moved.',

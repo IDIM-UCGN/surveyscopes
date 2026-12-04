@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-/** @var string $headline @var string $intro @var string $more @var bool $showSurveyList @var array $surveys @var ?string $notice @var ?array $account */
+/** @var string $headline @var string $intro @var string $more @var bool $showSurveyList @var ?string $notice */
 ?>
 <main>
 <?php if (($notice ?? null) !== null): ?>
@@ -19,18 +19,6 @@ declare(strict_types=1);
                     <div class="d-flex flex-wrap gap-2">
 <?php if ($showSurveyList): ?>
                         <a class="btn btn-primary btn-lg" href="<?= e(url('surveys')) ?>"><?= t('front.cta') ?></a>
-<?php endif; ?>
-<?php if (($account ?? null) === null): ?>
-                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('login')) ?>"><?= t('front.sign_in') ?></a>
-<?php else: ?>
-<?php if (user_is_admin($account)): ?>
-                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a>
-<?php endif; ?>
-                        <a class="btn btn-outline-secondary btn-lg" href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a>
-                        <form method="post" action="<?= e(url('logout')) ?>" class="d-inline">
-                            <?= csrf_field() ?>
-                            <button class="btn btn-outline-secondary btn-lg" type="submit"><?= t('logout.submit') ?></button>
-                        </form>
 <?php endif; ?>
                     </div>
                 </div>
@@ -57,10 +45,4 @@ declare(strict_types=1);
     </section>
 <?php endif; ?>
 
-<?php if ($showSurveyList): ?>
-    <section class="container pb-5">
-        <h2 class="h3 mb-3"><?= t('surveys.title') ?></h2>
-<?php require __DIR__ . '/partials/survey-list.php'; ?>
-    </section>
-<?php endif; ?>
 </main>

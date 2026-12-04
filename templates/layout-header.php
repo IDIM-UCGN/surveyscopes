@@ -71,10 +71,36 @@ if (str_starts_with($ogImage, '/')) {
                 <img src="/assets/img/logo.svg" alt="" width="32" height="32">
                 <span><?= e($siteName) ?></span>
             </a>
-            <ul class="navbar-nav">
+            <ul class="navbar-nav align-items-center gap-2">
                 <li class="nav-item">
                     <a class="nav-link<?= current_page() === 'surveys' ? ' active' : '' ?>" href="<?= e(url('surveys')) ?>"<?= current_page() === 'surveys' ? ' aria-current="page"' : '' ?>><?= t('surveys.title') ?></a>
                 </li>
+<?php if (($headerUser ?? null) === null): ?>
+<?php if (current_page() !== 'login'): ?>
+                <li class="nav-item">
+                    <a class="btn btn-sm btn-outline-secondary" href="<?= e(url('login')) ?>"><?= t('login.title') ?></a>
+                </li>
+<?php endif; ?>
+<?php else: ?>
+<?php $menuName = is_string($headerUser['display_name'] ?? null) && $headerUser['display_name'] !== '' ? $headerUser['display_name'] : (string) $headerUser['email']; ?>
+                <li class="nav-item">
+                    <details class="user-menu">
+                        <summary class="btn btn-sm btn-outline-secondary" title="<?= t('menu.account') ?>"><?= e($menuName) ?></summary>
+                        <ul class="user-menu-list list-unstyled mb-0">
+<?php if (user_is_admin($headerUser)): ?>
+                            <li><a href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a></li>
+<?php endif; ?>
+                            <li><a href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a></li>
+                            <li>
+                                <form method="post" action="<?= e(url('logout')) ?>">
+                                    <?= csrf_field() ?>
+                                    <button type="submit"><?= t('logout.submit') ?></button>
+                                </form>
+                            </li>
+                        </ul>
+                    </details>
+                </li>
+<?php endif; ?>
             </ul>
         </div>
     </nav>

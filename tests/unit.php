@@ -269,7 +269,7 @@ test('language files have the same keys, none empty', function (): void {
     foreach ([$en, $de] as $strings) {
         same([], array_keys(array_filter($strings, static fn ($text): bool => trim((string) $text) === '')), 'empty texts');
     }
-    foreach (['login', 'logout', 'setup', 'admin', '400', '403', 'footer.login'] as $prefix) {
+    foreach (['login', 'logout', 'setup', 'admin', '400', '403', 'menu.account'] as $prefix) {
         ok(array_filter(array_keys($en), static fn (string $k): bool => str_starts_with($k, $prefix)) !== [], 'strings for ' . $prefix);
     }
 });

@@ -149,3 +149,50 @@ body {
 .content-page h2 {
     font-size: 1.5rem;
 }
+
+/* User menu in the header (no JavaScript: <details>/<summary>) */
+.user-menu {
+    position: relative;
+}
+.user-menu > summary {
+    list-style: none;
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.user-menu > summary::-webkit-details-marker {
+    display: none;
+}
+.user-menu > summary::after {
+    content: " \25BE";
+}
+.user-menu-list {
+    position: absolute;
+    right: 0;
+    top: calc(100% + .25rem);
+    z-index: 1000;
+    min-width: 12rem;
+    padding: .25rem 0;
+    background: var(--ss-surface);
+    border: 1px solid var(--ss-border);
+    border-radius: .5rem;
+    box-shadow: 0 .5rem 1rem rgba(20, 35, 28, .12);
+}
+.user-menu-list a,
+.user-menu-list button {
+    display: block;
+    width: 100%;
+    padding: .4rem 1rem;
+    color: var(--ss-ink);
+    text-align: left;
+    text-decoration: none;
+    background: none;
+    border: 0;
+}
+.user-menu-list a:hover,
+.user-menu-list button:hover,
+.user-menu-list a:focus-visible,
+.user-menu-list button:focus-visible {
+    background: var(--ss-green-soft);
+}

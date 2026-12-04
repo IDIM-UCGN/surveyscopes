@@ -183,7 +183,7 @@ test('HTTP: public pages set no cookie; robots.txt lists the account pages', fun
         ok(str_contains($robots, 'Disallow: /*/' . $account . "\n"), 'Disallow for ' . $account);
     }
     $home = http_request('GET', '/en/', [], $jar)['body'];
-    ok(str_contains($home, 'href="/en/login"'), 'footer link to the login page');
+    ok(str_contains($home, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'sign-in button in the header');
 });
 
 test('HTTP: login page', function (): void {
@@ -332,7 +332,8 @@ test('HTTP: a member without the admin flag', function (): void {
     same(403, $r['status'], 'dashboard is forbidden');
     ok(str_contains($r['body'], 'Access denied'), '403 page');
     ok(in_array('no-store', $r['headers']['cache-control'] ?? [], true), '403 is not cached');
-    ok(!str_contains($r['body'], 'member@example.org'), 'no account details on the 403 page');
+    // The header's user menu shows the member their own address; the page content itself does not.
+    ok(!str_contains((string) strstr($r['body'], '</header>'), 'member@example.org'), 'no account details in the 403 page content');
 
     $r = http_request('GET', '/en/login', [], $jar);
     same(302, $r['status'], 'login page redirects a signed-in member');
@@ -416,11 +417,43 @@ test('HTTP: routing of the admin pages', function (): void {
     same(404, http_request('GET', '/fr/admin', [], $jar)['status'], 'unsupported language');
 });
 
-test('HTTP: sign-in button on the front page; login page links', function (): void {
+test('HTTP: header: sign-in button when signed out, user menu when signed in; front page without account buttons', function (): void {
     $jar = [];
     $home = http_request('GET', '/en/', [], $jar);
-    ok(str_contains($home['body'], 'btn btn-outline-secondary btn-lg" href="/en/login"'), 'sign-in button in the hero');
+    same(1, substr_count($home['body'], 'href="/en/login"'), 'one sign-in link: the header button (not in the hero, not in the footer)');
+    ok(str_contains($home['body'], 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'sign-in button in the header');
+    ok(!str_contains($home['body'], 'user-menu'), 'no user menu when signed out');
+    ok(!str_contains($home['body'], 'There are no public surveys'), 'no survey list on the front page');
     same(false, isset($home['headers']['set-cookie']), 'still no cookie for visitors');
+    $loginPage = http_request('GET', '/en/login', [], $jar)['body'];
+    same(0, substr_count($loginPage, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'no sign-in button in the header of the login page itself');
+
+    $menuAdminId = http_person('menu-admin@example.org', true);
+    Members::setDisplayName($menuAdminId, 'Mia Menu');
+    $admin = [];
+    http_login($admin, 'menu-admin@example.org');
+    foreach (['/en/', '/en/surveys', '/en/imprint', '/en/admin'] as $path) {
+        $page = http_request('GET', $path, [], $admin)['body'];
+        ok(str_contains($page, '<details class="user-menu">'), 'user menu on ' . $path);
+        ok(str_contains($page, '>Mia Menu</summary>'), 'with the full name on ' . $path);
+        ok(!str_contains($page, 'class="btn btn-sm btn-outline-secondary" href="/en/login"'), 'no sign-in button on ' . $path);
+    }
+    $page = http_request('GET', '/en/', [], $admin)['body'];
+    ok(str_contains($page, '<li><a href="/en/admin">Dashboard</a></li>'), 'admin: overview link');
+    ok(str_contains($page, '<li><a href="/en/password-change">Change password</a></li>'), 'change password link');
+    ok(preg_match('#<form method="post" action="/en/logout">\s*<input type="hidden" name="_csrf" value="[0-9a-f]{64}">#', $page) === 1, 'sign out as a POST form with CSRF token');
+    ok(!str_contains($page, 'btn-lg" href="/en/password-change"'), 'no account buttons in the hero');
+
+    http_person('menu-member@example.org', false);
+    $member = [];
+    http_login($member, 'menu-member@example.org');
+    $page = http_request('GET', '/en/', [], $member)['body'];
+    ok(str_contains($page, '>menu-member@example.org</summary>'), 'no name: the e-mail address is shown');
+    ok(!str_contains($page, 'href="/en/admin"'), 'member without admin flag: no overview link');
+    $logout = http_request('POST', '/en/logout', ['_csrf' => http_csrf($page)], $member);
+    same(303, $logout['status'], 'sign out from the menu works');
+    ok(str_contains(http_request('GET', '/en/', [], $member)['body'], 'href="/en/login"'), 'signed out again: the sign-in button is back');
+    db()->exec('DELETE FROM login_attempts');
     $login = http_request('GET', '/en/login', [], $jar)['body'];
     ok(str_contains($login, 'href="/en/password-forgot"'), 'forgot-password link');
     ok(str_contains($login, 'href="/en/register"'), 'register button');

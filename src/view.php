@@ -46,6 +46,16 @@ function render(string $template, array $vars = [], int $status = 200): void
 {
     http_response_code($status);
     header('Content-Type: text/html; charset=utf-8');
+    // The header shows the user menu. Read the signed-in member before any output, because
+    // that may start the session; visitors without a session cookie still get none.
+    if (!array_key_exists('headerUser', $vars)) {
+        try {
+            $vars['headerUser'] = function_exists('current_user') && !headers_sent() ? current_user() : null;
+        } catch (Throwable $e) {
+            app_log('user menu: ' . $e::class . ': ' . $e->getMessage());
+            $vars['headerUser'] = null;
+        }
+    }
     extract($vars, EXTR_SKIP);
     require SS_ROOT . '/templates/layout-header.php';
     require SS_ROOT . '/templates/' . $template . '.php';

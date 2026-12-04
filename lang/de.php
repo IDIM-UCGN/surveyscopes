@@ -31,7 +31,6 @@ return [
     'footer.language_go' => 'Wechseln',
     'front.features' => 'Merkmale',
     'footer.powered' => 'Betrieben mit SurveyScopes',
-    'footer.login' => 'Anmelden',
 
     '400.title' => 'Anfrage konnte nicht geprüft werden',
     '400.text' => 'Das Formular ist abgelaufen oder stammt nicht von dieser Seite. Bitte gehen Sie zurück, laden Sie die Seite neu und versuchen Sie es erneut.',
@@ -152,7 +151,6 @@ return [
     'members.unknown' => 'Dieses Mitglied gibt es nicht.',
     'members.you' => 'Sie',
 
-    'front.sign_in' => 'Anmelden',
     'login.forgot' => 'Passwort vergessen?',
     'login.no_account' => 'Noch kein Konto?',
     'login.register' => 'Konto erstellen',
@@ -231,6 +229,8 @@ return [
     'settings.test_failed' => 'Die Test-E-Mail konnte nicht gesendet werden. Bitte prüfen Sie die Absenderadresse und die Mail-Einrichtung des Servers.',
     'settings.test_subject' => 'Test-E-Mail – {site}',
     'settings.test_body' => "Dies ist eine Testnachricht von {site}.\n\nAbsenderadresse: {from}\n\nWenn Sie dies lesen können, funktioniert der E-Mail-Versand.",
+
+    'menu.account' => 'Kontomenü',
 
     '404.title' => 'Seite nicht gefunden',
     '404.text' => 'Die gesuchte Seite existiert nicht oder wurde verschoben.',
