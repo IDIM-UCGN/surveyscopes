@@ -1008,9 +1008,12 @@ test('HTTP: the last active admin cannot lose admin rights or be disabled; a cle
     $second = http_person('last-admin-2@example.org', true);
     $path = '/en/admin/member?id=' . $soleId;
     $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
-    http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => '', 'status' => 'active'], $jar);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'action' => 'save', 'name' => '', 'status' => 'active'], $jar);
     same(false, Members::findById($soleId)['is_admin'], 'allowed while another active admin exists');
     same([['admin_flag_changed', ['to' => false], $soleId]], http_audit($soleId), 'audited');
+    same([303, '/en/'], [$r['status'], http_location($r)], 'own admin rights removed: to the front page, not a 403');
+    $home = http_request('GET', '/en/', [], $jar);
+    ok(str_contains($home['body'], 'You no longer have access to the administration.'), 'with a notice');
 });
 
 test('HTTP: delete only members who never registered, with a confirmation step', function (): void {

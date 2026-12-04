@@ -110,6 +110,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
     audit_profile_changed($actor, $id, $changedFields);
 
+    // An admin who took away their own admin rights (or disabled themselves) can no
+    // longer open the admin pages: send them to the front page with a notice, not a 403.
+    if ($id === $actor && (!$isAdmin || $status === 'disabled')) {
+        flash('notice', 'members.self_demoted');
+        header('Location: ' . url(), true, 303);
+        exit;
+    }
     flash('notice', $changed ? 'members.saved' : 'members.unchanged');
     header('Location: ' . $self, true, 303);
     exit;

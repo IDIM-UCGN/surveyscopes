@@ -136,6 +136,7 @@ return [
     'members.profile.notes_help' => 'Nur für Administratoren sichtbar.',
     'members.save' => 'Speichern',
     'members.saved' => 'Die Änderungen wurden gespeichert.',
+    'members.self_demoted' => 'Ihre Änderungen wurden gespeichert. Sie haben keinen Zugang mehr zur Verwaltung.',
     'members.unchanged' => 'Es wurde nichts geändert.',
     'members.invalid_status' => 'Unbekannter Status.',
     'members.invalid_profile' => 'Ein Profilfeld ist zu lang (höchstens 255 Zeichen, Notizen 5000) oder enthält ungültige Zeichen. Es wurde nichts gespeichert.',

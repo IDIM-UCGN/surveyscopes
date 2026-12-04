@@ -136,6 +136,7 @@ return [
     'members.profile.notes_help' => 'Visible to administrators only.',
     'members.save' => 'Save',
     'members.saved' => 'The changes have been saved.',
+    'members.self_demoted' => 'Your changes have been saved. You no longer have access to the administration.',
     'members.unchanged' => 'Nothing was changed.',
     'members.invalid_status' => 'Unknown status.',
     'members.invalid_profile' => 'A profile field is too long (at most 255 characters, notes 5000) or contains invalid characters. Nothing was saved.',

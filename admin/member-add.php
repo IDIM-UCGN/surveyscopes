@@ -33,7 +33,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($error === null) {
         try {
             $id = Members::create($email, $isAdmin, (int) $user['member_id'], $name, $createSurveys);
-        } catch (PDOException) {
+        } catch (PDOException $e) {
+            if ((int) ($e->errorInfo[1] ?? 0) !== 1062) { // only a duplicate key means "address taken"
+                throw $e;
+            }
             $error = 'members.email_taken'; // somebody else added the address in the meantime
         }
     }
