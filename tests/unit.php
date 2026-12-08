@@ -201,6 +201,20 @@ test('MemberProfiles::clean: cleaning without format rules; notes keep line brea
     throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('password', 'x'), 'unknown field');
 });
 
+test('MemberProfiles::clean: the title is one of the list, or empty', function (): void {
+    same(['Prof. Dr. med.', 'PD Dr.', 'Dr. med.'], MemberProfiles::TITLES, 'the three titles, as written');
+    foreach (MemberProfiles::TITLES as $title) {
+        same($title, MemberProfiles::clean('title', $title), 'accepted: ' . $title);
+    }
+    same('PD Dr.', MemberProfiles::clean('title', '  PD   Dr. '), 'white space is cleaned first');
+    same(null, MemberProfiles::clean('title', ''), 'empty is no title (stored as NULL)');
+    same(null, MemberProfiles::clean('title', null), 'null too');
+    foreach (['Dr', 'Dr.', 'dr. med.', 'PD DR.', 'Prof.', 'Professor', 'Dr. med. dent.'] as $other) {
+        throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('title', $other), 'refused: ' . $other);
+    }
+    same('Dr', MemberProfiles::clean('occupation', 'Dr'), 'other fields stay free text');
+});
+
 test('MemberProfiles: notes never leave the admin pages through withoutNotes()', function (): void {
     $profile = array_fill_keys(MemberProfiles::FIELDS, 'x');
     $public = MemberProfiles::withoutNotes($profile);

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-/** @var string $email @var string $name @var bool $isAdmin @var bool $createSurveys @var ?string $error */
+/** @var string $email @var string $name @var bool $isAdmin @var bool $createSurveys @var array<string, string> $profile @var ?string $error */
 ?>
 <main class="container py-5">
     <div class="row justify-content-center">
@@ -30,6 +30,9 @@ declare(strict_types=1);
                     <input class="form-check-input" type="checkbox" id="member-surveys" name="create_surveys_allowed" value="1"<?= $createSurveys ? ' checked' : '' ?>>
                     <label class="form-check-label" for="member-surveys"><?= t('members.create_surveys') ?></label>
                 </div>
+
+                <h2 class="h5"><?= t('members.profile') ?></h2>
+<?php require __DIR__ . '/../partials/profile-line-fields.php'; ?>
                 <button class="btn btn-primary" type="submit"><?= t('members.add_submit') ?></button>
                 <a class="ms-3" href="<?= e(url('admin/members')) ?>"><?= t('members.cancel') ?></a>
             </form>

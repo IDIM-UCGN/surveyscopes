@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 /**
  * Optional details about a member (one row per member, see migration 0005).
- * All fields are free text. Nothing is checked for format (not even the
- * ORCID); only length and encoding are limited so the data fits and is clean.
+ * All fields are free text except the title, which is one of TITLES (or empty). Nothing
+ * else is checked for format (not even the ORCID); only length and encoding are limited so
+ * the data fits and is clean.
  *
  * NOTES ARE FOR ADMINISTRATORS ONLY. Whoever builds a view for editors or
  * members, an export or an API on top of this must not include `notes`:
@@ -22,6 +23,12 @@ final class MemberProfiles
 
     /** What may be shown beyond administrators: everything except notes. */
     public const PUBLIC_FIELDS = self::LINE_FIELDS;
+
+    /**
+     * The values the title can take (besides empty). Used as written in every language; the
+     * same list is in the CHECK of migration 0007 (change both together).
+     */
+    public const TITLES = ['Prof. Dr. med.', 'PD Dr.', 'Dr. med.'];
 
     /** Characters; the columns are VARCHAR(255). */
     public const LINE_MAX = 255;
@@ -57,7 +64,7 @@ final class MemberProfiles
     /**
      * A field value as stored: null if empty. Single-line fields lose control
      * characters and extra white space; notes keep line breaks. Throws
-     * InvalidArgumentException for invalid UTF-8 or a value that is too long.
+     * InvalidArgumentException for invalid UTF-8, a value that is too long, or a title that is not in TITLES.
      */
     public static function clean(string $field, ?string $value): ?string
     {
@@ -69,6 +76,9 @@ final class MemberProfiles
         }
         if ($field !== 'notes') {
             $value = Members::cleanDisplayName($value); // same cleaning, at most 255 characters
+            if ($field === 'title' && $value !== null && !in_array($value, self::TITLES, true)) {
+                throw new InvalidArgumentException('Unknown title.');
+            }
             return $value;
         }
         if (!mb_check_encoding($value, 'UTF-8')) {
