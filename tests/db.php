@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 
 run_migrations(db());
-foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 set_config('app_key', str_repeat('t', 32));
@@ -520,9 +520,9 @@ test('provision_admin with a display name', function (): void {
 });
 
 test('migrations: a half-applied migration is completed on the next run', function (): void {
-    // MySQL cannot roll back DDL: simulate 0003 and 0004 applied but not recorded. They are
+    // MySQL cannot roll back DDL: simulate 0003, 0004 and 0006 applied but not recorded. They are
     // re-applied together, in order, so the check constraint ends in the form of the newest one.
-    db()->exec("DELETE FROM schema_migrations WHERE version IN ('0003_password_resets', '0004_registration')");
+    db()->exec("DELETE FROM schema_migrations WHERE version IN ('0003_password_resets', '0004_registration', '0006_surveys_core')");
     run_migrations(db());
     same('2', (string) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version IN ('0003_password_resets', '0004_registration')")->fetchColumn(), 'recorded again');
     $check = db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS
@@ -1045,4 +1045,327 @@ test('audit: entries survive the deletion of the actor and of the target', funct
     $rows = AuditLog::recent(10);
     same(1, count($rows), 'the entry is still there');
     same([null, $target], [$rows[0]['actor_member_id'], $rows[0]['target_id']], 'actor becomes NULL, the target id stays');
+});
+
+/* -------------------------------------------------------------- surveys core */
+
+/** An active member to own surveys. */
+function survey_test_owner(string $email = 'survey-owner@example.org'): int
+{
+    return Members::findByEmail($email)['id'] ?? Members::create($email, true, null);
+}
+
+/** A survey with n text questions (prompts in the default locale), opened. Returns [survey id, [question ids]]. */
+function survey_test_open(string $mode = 'anonymous', bool $public = true, int $questions = 1, string $locale = 'en'): array
+{
+    $id = Surveys::create($locale, 'Test survey', $mode, $public, survey_test_owner());
+    $ids = [];
+    for ($i = 1; $i <= $questions; $i++) {
+        $q = Questions::create($id, $i, false);
+        Questions::savePrompt($q, $locale, 'Question ' . $i);
+        $ids[] = $q;
+    }
+    Surveys::setStatus($id, 'open');
+    return [$id, $ids];
+}
+
+test('migration 0006: surveys tables exist; constraints hold on both database engines', function (): void {
+    $tables = db()->query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()
+        AND table_name IN ('surveys', 'survey_translations', 'questions', 'question_translations', 'responses', 'answers')
+        ORDER BY table_name")->fetchAll(PDO::FETCH_COLUMN);
+    $tables = array_map('strtolower', $tables);
+    sort($tables);
+    same(['answers', 'question_translations', 'questions', 'responses', 'survey_translations', 'surveys'], $tables, 'the six tables');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()
+        AND table_name IN ('survey_members', 'question_options', 'option_translations')")->fetchColumn(), 'deferred tables are not there');
+
+    $owner = survey_test_owner();
+    $now = db_now();
+    $insertSurvey = static fn (string $slug, string $mode, int $public, string $status = 'draft') => db()->prepare(
+        'INSERT INTO surveys (slug, default_locale, status, answer_mode, is_public, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([$slug, 'en', $status, $mode, $public, $owner, $now, $now]);
+    throws(PDOException::class, fn () => $insertSurvey('chk-identified-public', 'identified', 1), 'CHECK: an identified survey cannot be public');
+    throws(PDOException::class, fn () => $insertSurvey('chk-mode', 'code', 0), 'CHECK: answer_mode only anonymous or identified');
+    throws(PDOException::class, fn () => $insertSurvey('chk-status', 'anonymous', 0, 'archived'), 'CHECK: status');
+    $insertSurvey('chk-ok-1', 'identified', 0);
+    $insertSurvey('chk-ok-2', 'anonymous', 1);
+    throws(PDOException::class, fn () => $insertSurvey('chk-ok-1', 'anonymous', 0), 'slug is unique');
+    $sid = (int) db()->query("SELECT id FROM surveys WHERE slug = 'chk-ok-1'")->fetchColumn();
+
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 1, 'choice', 0, ?, ?)")
+        ->execute([$sid, $now, $now]), "CHECK: question type is only 'text' for now");
+    db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 1, 'text', 0, ?, ?)")->execute([$sid, $now, $now]);
+
+    $insertResponse = static fn (?string $anon, ?int $member, string $status = 'submitted') => db()->prepare(
+        'INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )->execute([$sid, $anon, $member, 'en', $status, gmdate('Y-m-d')]);
+    throws(PDOException::class, fn () => $insertResponse(str_repeat('a', 32), $owner), 'CHECK: a response is anonymous or identified, never both');
+    throws(PDOException::class, fn () => $insertResponse(null, null, 'maybe'), 'CHECK: response status');
+    $insertResponse(null, $owner, 'draft');
+    $insertResponse(str_repeat('b', 32), null);
+    throws(PDOException::class, fn () => $insertResponse(str_repeat('b', 32), null), 'anon_id is unique');
+
+    // the widening of the login_attempts check by this migration (same pattern as 0004)
+    LoginAttempts::record(['survey' => str_repeat('c', 64)]);
+    same(1, LoginAttempts::countRecent('survey', str_repeat('c', 64), 5), "login_attempts accepts the new type 'survey'");
+    db()->exec("DELETE FROM login_attempts WHERE key_type = 'survey'");
+    throws(PDOException::class, fn () => db()->exec("INSERT INTO login_attempts (key_type, key_hash, attempted_at, created_at, updated_at)
+        VALUES ('bogus', '" . str_repeat('d', 64) . "', NOW(), NOW(), NOW())"), 'but still rejects unknown types');
+
+    $dateType = (string) db()->query("SELECT data_type FROM information_schema.columns WHERE table_schema = DATABASE()
+        AND table_name = 'responses' AND column_name = 'created_at'")->fetchColumn();
+    same('date', strtolower($dateType), 'responses.created_at is a DATE (no time of day)');
+
+    db()->exec('DELETE FROM responses');
+    db()->exec('DELETE FROM questions');
+    db()->exec("DELETE FROM surveys WHERE slug LIKE 'chk-%'");
+});
+
+test('migration 0006: the question type check can be widened like 0004 did (DROP CONSTRAINT / ADD CONSTRAINT)', function (): void {
+    db()->exec('ALTER TABLE questions DROP CONSTRAINT chk_questions_type');
+    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text', 'choice'))");
+    [$sid] = survey_test_open();
+    db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid]);
+    db()->exec("DELETE FROM questions WHERE type = 'choice'");
+    db()->exec('ALTER TABLE questions DROP CONSTRAINT chk_questions_type');
+    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text'))");
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid]), 'restored');
+    Surveys::deleteWithoutResponses($sid);
+});
+
+test('Surveys: create, find, slug, translations and fallback', function (): void {
+    $owner = survey_test_owner();
+    $id = Surveys::create('de', 'Meine Umfrage', 'anonymous', false, $owner);
+    $s = Surveys::find($id);
+    same(['de', 'draft', 'anonymous', false, false, $owner, 0], [$s['default_locale'], $s['status'], $s['answer_mode'], $s['is_public'], $s['locked'], $s['created_by'], $s['response_count']], 'a new survey is an unlocked draft');
+    ok(preg_match('/\A[0-9a-f]{32}\z/', $s['slug']) === 1, 'the slug is 32 random hex characters');
+    $other = Surveys::create('de', 'Zweite', 'anonymous', false, $owner);
+    ok(Surveys::find($other)['slug'] !== $s['slug'], 'slugs differ');
+    same($id, Surveys::findBySlug($s['slug'])['id'], 'find by slug');
+    same(null, Surveys::findBySlug('nope'), 'unknown slug');
+    same(['de' => ['title' => 'Meine Umfrage', 'description' => '']], Surveys::translations($id), 'the title in the default locale');
+
+    Surveys::saveTranslation($id, 'en', 'My survey', 'About it');
+    Surveys::saveTranslation($id, 'en', 'My survey 2', null);
+    same('My survey 2', Surveys::translations($id)['en']['title'], 'upsert replaces');
+    same(1, (int) db()->query("SELECT COUNT(*) FROM survey_translations WHERE survey_id = $id AND locale = 'en'")->fetchColumn(), 'one row per locale');
+    same(false, Surveys::deleteTranslation($id, 'de'), 'the default-locale translation cannot be deleted');
+    same(true, Surveys::deleteTranslation($id, 'en'), 'another one can');
+    same(['de'], array_keys(Surveys::translations($id)), 'only the default locale is left');
+
+    throws(InvalidArgumentException::class, fn () => Surveys::create('de', 'X', 'identified', true, $owner), 'identified and public is refused by the repository');
+    throws(InvalidArgumentException::class, fn () => Surveys::create('de', 'X', 'code', false, $owner), 'unknown mode');
+    throws(InvalidArgumentException::class, fn () => Surveys::setStatus($id, 'archived'), 'unknown status');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM survey_translations WHERE title = 'X'")->fetchColumn(), 'a refused create leaves no translation behind');
+    Surveys::deleteWithoutResponses($id);
+    Surveys::deleteWithoutResponses($other);
+});
+
+test('Surveys::listPublic: open and public only; the page language or the default locale', function (): void {
+    $owner = survey_test_owner();
+    $make = static function (string $title, string $mode, bool $public, string $status) use ($owner): int {
+        $id = Surveys::create('en', $title, $mode, $public, $owner);
+        Surveys::setStatus($id, $status);
+        return $id;
+    };
+    $pub = $make('Listed survey', 'anonymous', true, 'open');
+    Surveys::saveTranslation($pub, 'en', 'Listed survey', 'English text');
+    Surveys::saveTranslation($pub, 'de', 'Gelistete Umfrage', 'Deutscher Text');
+    $make('English only', 'anonymous', true, 'open');
+    $make('Secret survey', 'anonymous', false, 'open');
+    $make('Draft survey', 'anonymous', true, 'draft');
+    $make('Closed survey', 'anonymous', true, 'closed');
+    $make('Identified survey', 'identified', false, 'open');
+
+    $de = Surveys::listPublic('de');
+    same(['English only', 'Gelistete Umfrage'], array_column($de, 'title'), 'only the open, public, anonymous surveys, newest first; German where a translation exists');
+    same([true, false], array_column($de, 'fallback'), 'fallback is flagged only where the default locale is used');
+    same(['', 'Deutscher Text'], array_column($de, 'description'), 'description in the page language');
+    same(['en', 'en'], array_column($de, 'locale'), 'rows carry the survey locale (for the notice)');
+    $en = Surveys::listPublic('en');
+    same([false, false], [$en[0]['fallback'], $en[1]['fallback']], 'English: no fallback');
+    same(32, strlen($en[0]['slug']), 'rows carry the slug');
+    ok(!str_contains(json_encode($en), 'Secret survey') && !str_contains(json_encode($en), 'Identified survey')
+        && !str_contains(json_encode($en), 'Draft survey') && !str_contains(json_encode($en), 'Closed survey'), 'no secret, identified, draft or closed survey');
+});
+
+test('Questions: order, prompts per locale, update, delete; a question with answers stays', function (): void {
+    [$sid, [$q1]] = survey_test_open('anonymous', false, 1);
+    $q2 = Questions::create($sid, 5, true);
+    Questions::savePrompt($q2, 'en', 'Second');
+    Questions::savePrompt($q2, 'de', 'Zweite');
+    Questions::savePrompt($q2, 'de', 'Zweite!');
+    $list = Questions::listForSurvey($sid);
+    same([$q1, $q2], array_column($list, 'id'), 'ordered by position');
+    same([false, true], array_column($list, 'required'), 'required flags');
+    same(['de' => 'Zweite!', 'en' => 'Second'], $list[1]['prompts'], 'prompts per locale, upsert replaces');
+    same(6, Questions::nextPosition($sid), 'next position');
+    same(2, Questions::count($sid), 'count');
+    same(true, Questions::update($q2, $sid, 0, false), 'update');
+    same([$q2, $q1], array_column(Questions::listForSurvey($sid), 'id'), 'new order');
+    [$other] = survey_test_open();
+    same(false, Questions::update($q1, $other, 1, true), 'a question of another survey is not touched');
+    same(false, Questions::delete($q1, $other), 'nor deleted through another survey');
+    Questions::deletePrompt($q2, 'de');
+    same(['en' => 'Second'], Questions::listForSurvey($sid)[0]['prompts'], 'prompt removed');
+
+    Responses::submit($sid, null, 'en', [$q1 => 'an answer']);
+    same(false, Questions::delete($q1, $sid), 'a question with answers is refused');
+    same(true, Questions::delete($q2, $sid), 'an unanswered question is deleted');
+    same(1, Questions::count($sid), 'one left');
+    same(1, Questions::listForSurvey($sid)[0]['answer_count'], 'answer count shown');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM question_translations WHERE question_id = $q2")->fetchColumn(), 'its prompts went with it');
+    throws(PDOException::class, fn () => db()->exec("DELETE FROM questions WHERE id = $q1"), 'the foreign key itself also refuses');
+});
+
+test('Responses::submit: identity must fit the mode, only open surveys, first answer locks the mode', function (): void {
+    [$anon, [$qa, $qb]] = survey_test_open('anonymous', true, 2);
+    $member = survey_test_owner('survey-answerer@example.org');
+    same(false, Surveys::find($anon)['locked'], 'not locked before the first answer');
+
+    same(null, Responses::submit($anon, $member, 'en', [$qa => 'x']), 'a member id on an anonymous survey is refused');
+    same(0, Responses::count($anon), 'nothing stored');
+    same(false, Surveys::find($anon)['locked'], 'and no lock');
+
+    $id = Responses::submit($anon, null, 'en', [$qa => "line 1\nline 2", $qb => '', 999999 => 'foreign question']);
+    ok($id !== null, 'anonymous response stored');
+    $r = Responses::find($id);
+    same([null, 'submitted', 'en', gmdate('Y-m-d')], [$r['member_id'], $r['status'], $r['locale'], $r['created_at']], 'no member, submitted, locale, date only');
+    ok(preg_match('/\A[0-9a-f]{32}\z/', (string) $r['anon_id']) === 1, 'random anon_id');
+    same([$qa => "line 1\nline 2"], $r['answers'], 'only the answered question of this survey is stored');
+    same(true, Surveys::find($anon)['locked'], 'the first response locks the mode');
+    $lockedAt = Surveys::find($anon)['answer_mode_locked_at'];
+    Responses::submit($anon, null, 'en', [$qa => 'second']);
+    same($lockedAt, Surveys::find($anon)['answer_mode_locked_at'], 'a later response does not move the lock time');
+    same(2, Responses::count($anon), 'two responses');
+    $ids = db()->query("SELECT anon_id FROM responses WHERE survey_id = $anon")->fetchAll(PDO::FETCH_COLUMN);
+    same(2, count(array_unique($ids)), 'different anon ids');
+
+    same(false, Surveys::setAccess($anon, 'anonymous', false), 'the visibility can no longer be changed (returns false)');
+    same(true, Surveys::find($anon)['is_public'], 'and did not change');
+    same(false, Surveys::setAccess($anon, 'identified', false), 'nor the mode');
+    same('anonymous', Surveys::find($anon)['answer_mode'], 'still anonymous');
+
+    [$ident, [$qi]] = survey_test_open('identified', false, 1);
+    same(null, Responses::submit($ident, null, 'en', [$qi => 'x']), 'no member on an identified survey is refused');
+    $iid = Responses::submit($ident, $member, 'de', [$qi => 'mine']);
+    $ir = Responses::find($iid);
+    same([$member, null, 'de', gmdate('Y-m-d')], [$ir['member_id'], $ir['anon_id'], $ir['locale'], $ir['created_at']], 'identified: member, no anon id, date only');
+
+    [$draft, [$qd]] = survey_test_open();
+    Surveys::setStatus($draft, 'draft');
+    same(null, Responses::submit($draft, null, 'en', [$qd => 'x']), 'a draft survey takes no response');
+    Surveys::setStatus($draft, 'closed');
+    same(null, Responses::submit($draft, null, 'en', [$qd => 'x']), 'a closed survey takes none');
+    same(0, Responses::count($draft), 'nothing stored');
+    same(null, Responses::submit(2147483647, null, 'en', []), 'unknown survey');
+    same(false, db()->inTransaction(), 'no open transaction left behind');
+});
+
+test('one response per member and survey: the unique key behaves the same on MySQL and MariaDB', function (): void {
+    $member = Members::create('once@example.org', false, null);
+    $other = Members::create('once2@example.org', false, null);
+    [$ident, [$q]] = survey_test_open('identified', false, 1);
+    [$ident2, [$q2]] = survey_test_open('identified', false, 1);
+    same(false, Responses::hasResponded($ident, $member), 'not answered yet');
+    ok(Responses::submit($ident, $member, 'en', [$q => 'first']) !== null, 'the first response is stored');
+    same(true, Responses::hasResponded($ident, $member), 'now answered');
+    same(false, Responses::hasResponded($ident, $other), 'another member has not');
+    same(null, Responses::submit($ident, $member, 'en', [$q => 'second']), 'a second response of the same member is refused');
+    same(1, Responses::count($ident), 'only one stored');
+    same(false, db()->inTransaction(), 'no open transaction left behind');
+    ok(Responses::submit($ident, $other, 'en', [$q => 'mine']) !== null, 'another member may answer');
+    ok(Responses::submit($ident2, $member, 'en', [$q2 => 'other survey']) !== null, 'the same member may answer another survey');
+
+    // the database itself refuses a duplicate, even past the application check
+    $insert = db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, NULL, ?, 'en', 'submitted', ?)");
+    throws(PDOException::class, fn () => $insert->execute([$ident, $member, gmdate('Y-m-d')]), 'unique (survey_id, member_id)');
+
+    // NULL member ids (anonymous responses) do not collide: that is why no partial index is needed
+    [$anon, [$qa]] = survey_test_open('anonymous', true, 1);
+    foreach ([1, 2, 3] as $n) {
+        ok(Responses::submit($anon, null, 'en', [$qa => 'a' . $n]) !== null, 'anonymous response ' . $n);
+    }
+    same(3, Responses::count($anon), 'any number of anonymous responses');
+    $idx = db()->prepare("SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'responses' AND INDEX_NAME = 'uq_responses_member' AND SEQ_IN_INDEX = 1");
+    $idx->execute();
+    same('0', (string) $idx->fetchColumn(), 'the index is unique');
+
+    // the narrow catch in submit(): only this violation counts, other errors keep their type
+    $caught = null;
+    try {
+        $insert->execute([$ident, $member, gmdate('Y-m-d')]);
+    } catch (PDOException $e) {
+        $caught = $e;
+    }
+    ok($caught !== null && Responses::isDuplicateMember($caught), 'the real duplicate error of this engine is recognised');
+    $dupAnon = db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, ?, NULL, 'en', 'submitted', ?)");
+    $dupAnon->execute([$anon, str_repeat('a', 32), gmdate('Y-m-d')]);
+    $other = null;
+    try {
+        $dupAnon->execute([$anon, str_repeat('a', 32), gmdate('Y-m-d')]);
+    } catch (PDOException $e) {
+        $other = $e;
+    }
+    ok($other !== null && !Responses::isDuplicateMember($other), 'a duplicate on another key is not mistaken for it');
+    $fk = null;
+    try {
+        db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (2147483647, NULL, NULL, 'en', 'submitted', ?)")->execute([gmdate('Y-m-d')]);
+    } catch (PDOException $e) {
+        $fk = $e;
+    }
+    ok($fk !== null && !Responses::isDuplicateMember($fk), 'a foreign key error is not mistaken for it');
+});
+
+test('Responses::submit rolls back completely if storing an answer fails', function (): void {
+    [$sid, [$q]] = survey_test_open();
+    db()->exec('RENAME TABLE answers TO answers_hidden');
+    try {
+        throws(PDOException::class, fn () => Responses::submit($sid, null, 'en', [$q => 'x']), 'the failure is reported');
+    } finally {
+        db()->exec('RENAME TABLE answers_hidden TO answers');
+    }
+    same(0, Responses::count($sid), 'no response left behind');
+    same(false, Surveys::find($sid)['locked'], 'no lock');
+    same(false, db()->inTransaction(), 'no open transaction');
+});
+
+test('Surveys::deleteWithoutResponses: refused once responses exist, nothing is cascaded away', function (): void {
+    [$sid, [$q]] = survey_test_open();
+    Surveys::saveTranslation($sid, 'de', 'Deutsch', null);
+    $keep = Responses::submit($sid, null, 'en', [$q => 'precious']);
+    same(false, Surveys::deleteWithoutResponses($sid), 'refused (returns false, no exception)');
+    ok(Surveys::find($sid) !== null && Responses::find($keep) !== null, 'survey and response are still there');
+    same([$q => 'precious'], Responses::find($keep)['answers'], 'and the answer');
+
+    [$free, [$fq]] = survey_test_open();
+    $before = (int) db()->query('SELECT COUNT(*) FROM question_translations')->fetchColumn();
+    same(true, Surveys::deleteWithoutResponses($free), 'a survey without responses is deleted');
+    same(null, Surveys::find($free), 'gone');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM questions WHERE id = $fq")->fetchColumn(), 'with its questions');
+    same($before - 1, (int) db()->query('SELECT COUNT(*) FROM question_translations')->fetchColumn(), 'prompts');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM survey_translations WHERE survey_id = $free")->fetchColumn(), 'and translations');
+    same(false, Surveys::deleteWithoutResponses($free), 'deleting again returns false');
+    same(false, Surveys::deleteWithoutResponses(2147483647), 'unknown id returns false');
+});
+
+test('survey_can_edit: creator and admins; every other member is refused', function (): void {
+    $survey = ['created_by' => 7];
+    same(true, survey_can_edit(['member_id' => 7, 'is_admin' => false], $survey), 'the creator');
+    same(false, survey_can_edit(['member_id' => 8, 'is_admin' => false], $survey), 'another member');
+    same(true, survey_can_edit(['member_id' => 8, 'is_admin' => true], $survey), 'an admin (docs/roles-and-invitations.md §3)');
+    same(false, survey_can_edit(null, $survey), 'nobody signed in');
+    same(false, survey_can_edit(['is_admin' => false], ['created_by' => 7]), 'a user array without member_id');
+});
+
+test('survey admin pages check survey_can_edit() at every action (call sites)', function (): void {
+    foreach (['admin/survey-edit.php' => 1, 'admin/survey-delete.php' => 1, 'admin/surveys.php' => 1] as $file => $min) {
+        $code = (string) file_get_contents(SS_ROOT . '/' . $file);
+        ok(substr_count($code, 'survey_can_edit(') >= $min, $file . ' calls survey_can_edit()');
+    }
+    // in survey-edit.php the check comes before the first POST handling
+    $edit = (string) file_get_contents(SS_ROOT . '/admin/survey-edit.php');
+    ok(strpos($edit, 'survey_can_edit(') < strpos($edit, "REQUEST_METHOD'] ?? 'GET') === 'POST'"), 'survey-edit.php checks before it handles any POST');
+    $delete = (string) file_get_contents(SS_ROOT . '/admin/survey-delete.php');
+    ok(strpos($delete, 'survey_can_edit(') < strpos($delete, 'deleteWithoutResponses('), 'survey-delete.php checks before it deletes');
 });

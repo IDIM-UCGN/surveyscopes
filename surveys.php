@@ -13,5 +13,5 @@ if (!surveys_page_enabled()) {
 render('surveys', [
     'pageTitle' => tr('surveys.title'),
     'pageDescription' => tr('surveys.lead'),
-    'surveys' => [], // database-backed list follows with the survey module
+    'surveys' => db_configured() ? Surveys::listPublic(lang()) : [], // open and public only; secret-link surveys are never listed
 ]);

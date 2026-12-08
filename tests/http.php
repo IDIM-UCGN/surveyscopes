@@ -166,7 +166,7 @@ function http_login(array &$jar, string $email, string $password = SS_HTTP_PASSW
     return http_request('POST', '/' . $lang . '/login', ['_csrf' => http_csrf($page['body']), 'email' => $email, 'password' => $password] + $extra, $jar);
 }
 
-foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 $GLOBALS['ss_http'] = ['port' => http_free_port(), 'process' => null];
@@ -1338,7 +1338,484 @@ test('HTTP: signed-in area: sidebar layout, website tabs, line above the headlin
     db()->exec('DELETE FROM login_attempts');
 });
 
-foreach (['audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+/** The stateless form token of an anonymous survey page ('' if the page has none). */
+function http_form_token(string $html): string
+{
+    return preg_match('/name="_form" value="([^"]+)"/', $html, $m) === 1 ? html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8') : '';
+}
+
+/** Create a survey through the admin form; returns its row. */
+function http_survey_create(array &$jar, string $title, string $mode, bool $public, string $locale = 'en'): array
+{
+    $csrf = http_csrf(http_request('GET', '/en/admin/survey-add', [], $jar)['body']);
+    $form = ['_csrf' => $csrf, 'title' => $title, 'default_locale' => $locale, 'answer_mode' => $mode] + ($public ? ['is_public' => '1'] : []);
+    $r = http_request('POST', '/en/admin/survey-add', $form, $jar);
+    if ($r['status'] !== 303 || preg_match('#/admin/survey-edit\?id=(\d+)$#', (string) http_location($r), $m) !== 1) {
+        throw new RuntimeException('survey-add failed: ' . $r['status'] . ' ' . (string) http_location($r));
+    }
+    return Surveys::find((int) $m[1]) ?? throw new RuntimeException('survey not stored');
+}
+
+/** POST one action of the survey edit page; returns the response. */
+function http_survey_post(array &$jar, int $id, array $form, string $query = ''): array
+{
+    $path = '/en/admin/survey-edit?id=' . $id . $query;
+    $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+    $r = http_request('POST', $path, ['_csrf' => $csrf] + $form, $jar);
+    // every outcome is a 303 back to the page; the flash message tells success from refusal
+    $r['alert'] = $r['status'] === 303 ? http_alert(http_request('GET', $path . $query, [], $jar)['body']) : null;
+    return $r;
+}
+
+/** True if the response of http_survey_post was a success message. */
+function http_survey_ok(array $r): bool
+{
+    return $r['status'] === 303 && in_array($r['alert'], ['The changes have been saved.', 'The question has been deleted.'], true);
+}
+
+/** Add a text question through the edit page. */
+function http_survey_question(array &$jar, int $id, string $prompt, bool $required): void
+{
+    $form = ['action' => 'save_questions', 'new_prompt' => $prompt, 'new_position' => '', 'new_required' => $required ? '1' : ''];
+    foreach (Questions::listForSurvey($id) as $q) { // the form always carries the existing questions
+        $form['q_position'][$q['id']] = (string) $q['position'];
+        $form['q_prompt'][$q['id']] = (string) ($q['prompts']['en'] ?? '');
+        if ($q['required']) {
+            $form['q_required'][$q['id']] = '1';
+        }
+    }
+    $r = http_survey_post($jar, $id, $form);
+    if (!http_survey_ok($r)) {
+        throw new RuntimeException('adding a question failed: ' . $r['status'] . ' ' . (string) $r['alert']);
+    }
+}
+
+test('HTTP: survey admin pages need an admin; next keeps the numeric id', function (): void {
+    $jar = [];
+    foreach (['/en/admin/surveys' => '%2Fen%2Fadmin%2Fsurveys', '/en/admin/survey-add' => '%2Fen%2Fadmin%2Fsurvey-add',
+        '/de/admin/survey-edit?id=7' => '%2Fde%2Fadmin%2Fsurvey-edit%3Fid%3D7',
+        '/en/admin/survey-delete?id=7' => '%2Fen%2Fadmin%2Fsurvey-delete%3Fid%3D7'] as $path => $next) {
+        $r = http_request('GET', $path, [], $jar);
+        same([302, '/' . substr($path, 1, 2) . '/login?next=' . $next], [$r['status'], http_location($r)], 'signed out: ' . $path);
+    }
+    http_person('sv-plain@example.org', false);
+    $member = [];
+    http_login($member, 'sv-plain@example.org');
+    foreach (['/en/admin/surveys', '/en/admin/survey-add', '/en/admin/survey-edit?id=1', '/en/admin/survey-delete?id=1'] as $path) {
+        same(403, http_request('GET', $path, [], $member)['status'], 'member without the admin flag: ' . $path);
+    }
+    $csrf = http_csrf(http_request('GET', '/en/', [], $member)['body']);
+    $r = http_request('POST', '/en/admin/survey-add', ['_csrf' => $csrf, 'title' => 'Sneak', 'default_locale' => 'en', 'answer_mode' => 'anonymous'], $member);
+    same(403, $r['status'], 'POST by a non-admin is forbidden');
+    same([], Surveys::listAll(), 'and creates nothing');
+});
+
+test('HTTP: create a survey: mode required, identified cannot be public, draft with a long random slug', function (): void {
+    [$jar, $adminId] = http_admin_session('sv-create@example.org');
+    $page = http_request('GET', '/en/admin/survey-add', [], $jar);
+    same(200, $page['status'], 'the form');
+    ok(!str_contains($page['body'], ' checked'), 'nothing is preselected');
+    $csrf = http_csrf($page['body']);
+
+    $r = http_request('POST', '/en/admin/survey-add', ['title' => 'No token', 'default_locale' => 'en', 'answer_mode' => 'anonymous'], $jar);
+    same(400, $r['status'], 'CSRF: 400');
+    $r = http_request('POST', '/en/admin/survey-add', ['_csrf' => $csrf, 'title' => 'No mode', 'default_locale' => 'en'], $jar);
+    same([303, '/en/admin/survey-add'], [$r['status'], http_location($r)], 'no mode: back to the form');
+    same([], Surveys::listAll(), 'nothing created without a mode');
+    $r = http_request('POST', '/en/admin/survey-add', ['_csrf' => $csrf, 'title' => 'Both', 'default_locale' => 'en', 'answer_mode' => 'identified', 'is_public' => '1'], $jar);
+    same('/en/admin/survey-add', http_location($r), 'identified and public is refused');
+    same([], Surveys::listAll(), 'nothing created');
+    $r = http_request('POST', '/en/admin/survey-add', ['_csrf' => $csrf, 'title' => '', 'default_locale' => 'en', 'answer_mode' => 'anonymous'], $jar);
+    same([], Surveys::listAll(), 'an empty title creates nothing');
+    $r = http_request('POST', '/en/admin/survey-add', ['_csrf' => $csrf, 'title' => 'X', 'default_locale' => 'xx', 'answer_mode' => 'anonymous'], $jar);
+    same([], Surveys::listAll(), 'an unknown language creates nothing');
+
+    $survey = http_survey_create($jar, 'Campus survey', 'anonymous', true);
+    same('draft', $survey['status'], 'starts as a draft');
+    same(['anonymous', 1, $adminId, null], [$survey['answer_mode'], (int) $survey['is_public'], (int) $survey['created_by'], $survey['answer_mode_locked_at']], 'mode, public, creator, not locked');
+    ok(preg_match('/\A[0-9a-f]{32}\z/', (string) $survey['slug']) === 1, 'a 32 character random slug');
+    $list = http_request('GET', '/en/admin/surveys', [], $jar)['body'];
+    ok(str_contains($list, 'Campus survey') && str_contains($list, 'href="/en/admin/survey-add"'), 'the list shows it and links to create');
+    ok(str_contains($list, 'href="/en/admin/surveys"'), 'the sidebar has the entry');
+    $other = http_survey_create($jar, 'Second', 'identified', false);
+    ok($other['slug'] !== $survey['slug'], 'slugs differ');
+});
+
+test('HTTP: survey edit: CSRF on every POST, translations, questions, status rules', function (): void {
+    [$jar] = http_admin_session('sv-edit@example.org');
+    $survey = http_survey_create($jar, 'Edit me', 'anonymous', false);
+    $id = (int) $survey['id'];
+    $path = '/en/admin/survey-edit?id=' . $id;
+    same(302, http_request('GET', '/en/admin/survey-edit', [], $jar)['status'], 'no id: back to the list');
+    same(404, http_request('GET', '/en/admin/survey-edit?id=999999', [], $jar)['status'], 'unknown id: 404');
+
+    foreach (['save_settings' => ['status' => 'open'], 'save_translation' => ['title' => 'T'], 'save_questions' => ['new_prompt' => 'Q?'],
+        'delete_question' => ['question_id' => '1']] as $action => $extra) {
+        $r = http_request('POST', $path, ['action' => $action] + $extra, $jar);
+        same(400, $r['status'], 'no CSRF token: ' . $action);
+    }
+    same('draft', Surveys::find($id)['status'], 'still a draft');
+    same([], Questions::listForSurvey($id), 'no question stored');
+
+    $page = http_request('GET', $path, [], $jar)['body'];
+    ok(str_contains($page, 'class="admin-page'), 'uses the admin layout wrapper');
+
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    ok(!http_survey_ok($r), 'opening without questions: refused');
+    same('draft', Surveys::find($id)['status'], 'opening without a question is refused');
+
+    http_survey_question($jar, $id, 'What do you think?', true);
+    http_survey_question($jar, $id, 'Anything else?', false);
+    $qs = Questions::listForSurvey($id);
+    same(2, count($qs), 'two questions');
+    same([1, 0], [(int) $qs[0]['required'], (int) $qs[1]['required']], 'required flags');
+    $q1 = (int) $qs[0]['id'];
+    $q2 = (int) $qs[1]['id'];
+    ok($qs[0]['position'] < $qs[1]['position'], 'positions run on');
+
+    // reorder, translate, flip required
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_required' => [$q2 => '1'], 'q_prompt' => [$q1 => 'What do you think?', $q2 => 'Anything else?']]);
+    ok(http_survey_ok($r), 'saved with PRG');
+    $qs = Questions::listForSurvey($id);
+    same([$q2, $q1], [(int) $qs[0]['id'], (int) $qs[1]['id']], 'new order');
+    same([1, 0], [(int) $qs[0]['required'], (int) $qs[1]['required']], 'required flipped');
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => 'abc', $q2 => '1'], 'q_prompt' => [$q1 => 'X', $q2 => 'Y']]);
+    ok(!http_survey_ok($r), 'a bad position is refused');
+    same('What do you think?', Questions::listForSurvey($id)[1]['prompts']['en'] ?? null, 'and nothing changed');
+
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_prompt' => [$q1 => 'Was denkst du?', $q2 => 'Sonst noch etwas?']], '&locale=de');
+    ok(http_survey_ok($r), 'German question texts saved');
+    same('Was denkst du?', Questions::listForSurvey($id)[1]['prompts']['de'] ?? null, 'stored per locale');
+    $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Bearbeite mich', 'description' => 'Kurz.'], '&locale=de');
+    ok(http_survey_ok($r), 'German title saved');
+    same('Bearbeite mich', Surveys::translations($id)['de']['title'] ?? null, 'stored');
+    $de = http_request('GET', $path . '&locale=de', [], $jar)['body'];
+    ok(str_contains($de, 'Bearbeite mich'), 'the German tab shows it');
+    $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => '', 'description' => ''], '&locale=en');
+    ok(!http_survey_ok($r), 'the default language needs a title');
+
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'bogus', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    same('draft', Surveys::find($id)['status'], 'unknown status refused');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'access_posted' => '1', 'answer_mode' => 'identified', 'is_public' => '1']);
+    ok(!http_survey_ok($r), 'identified and public refused');
+    same(['anonymous', 0], [Surveys::find($id)['answer_mode'], (int) Surveys::find($id)['is_public']], 'unchanged');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    ok(http_survey_ok($r), 'now it can be opened');
+    same(['open', 1], [Surveys::find($id)['status'], (int) Surveys::find($id)['is_public']], 'open and public');
+
+    $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $q1]);
+    ok(http_survey_ok($r), 'delete a question');
+    same(1, count(Questions::listForSurvey($id)), 'one left');
+    $r = http_survey_post($jar, $id, ['action' => 'nonsense']);
+    ok(!http_survey_ok($r), 'unknown action');
+});
+
+test('HTTP: public survey list and gating: draft, closed, secret, fallback', function (): void {
+    [$jar] = http_admin_session('sv-public@example.org');
+    $public = http_survey_create($jar, 'Open public', 'anonymous', true);
+    $secret = http_survey_create($jar, 'Open secret', 'anonymous', false);
+    $draft = http_survey_create($jar, 'Draft public', 'anonymous', true);
+    $closed = http_survey_create($jar, 'Closed public', 'anonymous', true);
+    foreach ([$public, $secret, $closed] as $s) {
+        http_survey_question($jar, (int) $s['id'], 'Question?', false);
+    }
+    http_survey_post($jar, (int) $public['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    http_survey_post($jar, (int) $secret['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    http_survey_post($jar, (int) $closed['id'], ['action' => 'save_settings', 'status' => 'closed', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    http_survey_post($jar, (int) $secret['id'], ['action' => 'save_translation', 'title' => 'Geheim', 'description' => ''], '&locale=de');
+
+    $anon = [];
+    $list = http_request('GET', '/en/surveys', [], $anon);
+    same(200, $list['status'], 'the list');
+    same([], $anon, 'the list sets no cookie');
+    ok(str_contains($list['body'], 'Open public') && str_contains($list['body'], '/en/survey/' . $public['slug']), 'open and public: listed');
+    ok(!str_contains($list['body'], 'Open secret') && !str_contains($list['body'], $secret['slug']), 'secret: not listed');
+    ok(!str_contains($list['body'], 'Draft public') && !str_contains($list['body'], 'Closed public'), 'draft and closed: not listed');
+    $de = http_request('GET', '/de/surveys', [], $anon)['body'];
+    ok(str_contains($de, 'Open public') && str_contains($de, 'in Ihrer Sprache') && str_contains($de, 'English'), 'German visitors get the English text with a notice');
+    ok(!str_contains($list['body'], 'not available in your language'), 'no notice in the survey language');
+    $sitemap = http_request('GET', '/sitemap.xml', [], $anon)['body'];
+    ok(!str_contains($sitemap, $secret['slug']) && !str_contains($sitemap, 'survey/'), 'no survey in the sitemap');
+
+    foreach ([$draft, $closed] as $s) {
+        $r = http_request('GET', '/en/survey/' . $s['slug'], [], $anon);
+        same(200, $r['status'], 'not open: a neutral page, ' . $s['status']);
+        ok(str_contains($r['body'], 'not available') && !str_contains($r['body'], '<textarea'), 'with the message and no form');
+    }
+    same(404, http_request('GET', '/en/survey/' . str_repeat('0', 32), [], $anon)['status'], 'unknown slug: 404');
+
+    $r = http_request('GET', '/en/survey/' . $secret['slug'], [], $anon);
+    same(200, $r['status'], 'secret link works');
+    same('no-referrer', $r['headers']['referrer-policy'][0] ?? null, 'Referrer-Policy: no-referrer');
+    ok(str_contains($r['headers']['x-robots-tag'][0] ?? '', 'noindex'), 'X-Robots-Tag noindex');
+    ok(str_contains($r['body'], '<meta name="referrer" content="no-referrer">') && str_contains($r['body'], 'noindex'), 'meta referrer and robots in the page');
+    same([], $anon, 'the anonymous form sets no cookie');
+    ok(http_form_token($r['body']) !== '', 'it carries a form token');
+    $r = http_request('GET', '/en/survey/' . $public['slug'], [], $anon);
+    ok(!isset($r['headers']['referrer-policy']), 'a public survey sends no special Referrer-Policy');
+    $r = http_request('GET', '/de/survey/' . $secret['slug'], [], $anon);
+    ok(str_contains($r['body'], 'Geheim'), 'translated title in German');
+    $r = http_request('GET', '/de/survey/' . $public['slug'], [], $anon);
+    ok(str_contains($r['body'], 'Open public') && str_contains($r['body'], 'English'), 'fallback with a notice on the survey page');
+});
+
+test('HTTP: anonymous answers: token, required, locking, throttle', function (): void {
+    [$jar] = http_admin_session('sv-anon@example.org');
+    $survey = http_survey_create($jar, 'Anon', 'anonymous', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'Required one', true);
+    http_survey_question($jar, $id, 'Optional one', false);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    $qs = Questions::listForSurvey($id);
+    $req = (int) $qs[0]['id'];
+    $opt = (int) $qs[1]['id'];
+    $path = '/en/survey/' . $survey['slug'];
+    $anon = [];
+    $form = http_form_token(http_request('GET', $path, [], $anon)['body']);
+
+    $r = http_request('POST', $path, ['q' => [$req => 'x']], $anon);
+    same(400, $r['status'], 'no token: 400');
+    $r = http_request('POST', $path, ['_form' => 'forged.token', 'q' => [$req => 'x']], $anon);
+    same(400, $r['status'], 'forged token: 400');
+    same(0, Responses::count($id), 'nothing stored');
+
+    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => '   ', $opt => 'typed']], $anon);
+    same(422, $r['status'], 'a missing required answer: 422');
+    ok(str_contains($r['body'], 'typed'), 'the typed values come back');
+    same(0, Responses::count($id), 'nothing stored');
+
+    // an unlocked survey can still change its mode
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    ok(http_survey_ok($r), 'before the first answer the mode can change');
+    same('identified', Surveys::find($id)['answer_mode'], 'and it did');
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+
+    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'My answer', $opt => '']], $anon);
+    same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'success: PRG to the thank-you state');
+    same([], $anon, 'still no cookie');
+    same(1, Responses::count($id), 'one response');
+    $row = db()->query('SELECT * FROM responses WHERE survey_id = ' . $id)->fetch();
+    ok(preg_match('/\A[0-9a-f]{32}\z/', (string) $row['anon_id']) === 1 && $row['member_id'] === null, 'anon_id set, member_id NULL');
+    same('submitted', $row['status'], 'submitted');
+    same(date('Y-m-d'), $row['created_at'], 'date only');
+    same(1, (int) db()->query('SELECT COUNT(*) FROM answers WHERE response_id = ' . (int) $row['id'])->fetchColumn(), 'only the non-empty answer is stored');
+    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'the first response locks the mode');
+    $thanks = http_request('GET', $path . '?thanks=1', [], $anon);
+    ok(str_contains($thanks['body'], 'Thank you') && !str_contains($thanks['body'], '<textarea'), 'thank-you state');
+
+    // locked: the UI shows the fieldset disabled, POST changes are refused
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    ok(str_contains($edit, '<fieldset') && str_contains($edit, 'disabled') && str_contains($edit, 'because the first answer has been given'), 'locked and explained');
+    ok(!str_contains($edit, 'name="access_posted"'), 'no access marker when locked');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    ok(!http_survey_ok($r), 'changing the mode after the first answer is refused');
+    same('anonymous', Surveys::find($id)['answer_mode'], 'unchanged');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'closed']);
+    ok(http_survey_ok($r), 'status can still change');
+    same('closed', Surveys::find($id)['status'], 'closed');
+    same('anonymous', Surveys::find($id)['answer_mode'], 'and the mode is intact');
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open']);
+
+    // a question with answers cannot be deleted
+    $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $req]);
+    ok(!http_survey_ok($r), 'refused');
+    same(2, count(Questions::listForSurvey($id)), 'the answered question stays');
+
+    // throttle: 20 recent attempts from this address, then 429
+    // the throttle key of this client, as the server stored it for the requests above
+    $hash = (string) db()->query("SELECT key_hash FROM login_attempts WHERE key_type = 'survey' LIMIT 1")->fetchColumn();
+    ok(strlen($hash) === 64, 'the server recorded a throttle key for the submissions');
+    $before = LoginAttempts::countRecent('survey', $hash, auth_setting('window_minutes'));
+    for ($i = $before; $i < auth_setting('max_attempts_survey_ip'); $i++) {
+        LoginAttempts::record(['survey' => $hash]);
+    }
+    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'Another']], $anon);
+    same(429, $r['status'], 'throttled');
+    same(1, Responses::count($id), 'nothing more stored');
+    db()->exec('DELETE FROM login_attempts');
+    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'Another']], $anon);
+    same(303, $r['status'], 'allowed again after the window');
+    same(2, Responses::count($id), 'second response');
+});
+
+test('HTTP: identified surveys need a signed-in member; any member may answer', function (): void {
+    [$jar, $adminId] = http_admin_session('sv-ident@example.org');
+    $survey = http_survey_create($jar, 'Members only', 'identified', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'Who are you?', true);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    $path = '/en/survey/' . $survey['slug'];
+
+    $anon = [];
+    $r = http_request('GET', $path, [], $anon);
+    same([302, '/en/login?next=' . rawurlencode($path)], [$r['status'], http_location($r)], 'signed out: redirected through login');
+    $r = http_request('POST', $path, ['q' => [1 => 'x']], $anon);
+    ok($r['status'] === 302 || $r['status'] === 400, 'signed-out POST is not accepted');
+    same(0, Responses::count($id), 'nothing stored');
+
+    $memberId = http_person('sv-member@example.org', false);
+    $member = [];
+    $r = http_login($member, 'sv-member@example.org', SS_HTTP_PASSWORD, ['next' => $path]);
+    same([303, $path], [$r['status'], http_location($r)], 'after login the member returns to the survey');
+    $page = http_request('GET', $path, [], $member);
+    same(200, $page['status'], 'the form');
+    $qid = (int) Questions::listForSurvey($id)[0]['id'];
+    $r = http_request('POST', $path, ['q' => [$qid => 'Me']], $member);
+    same(400, $r['status'], 'CSRF: 400');
+    $csrf = http_csrf($page['body']);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => '']], $member);
+    same(422, $r['status'], 'required answer missing: 422');
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Me']], $member);
+    same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'a plain member can answer');
+    $row = db()->query('SELECT * FROM responses WHERE survey_id = ' . $id)->fetch();
+    same([$memberId, null], [(int) $row['member_id'], $row['anon_id']], 'linked to the member, no anon_id');
+    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'locked');
+    ok(str_contains(http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'], 'because the first answer has been given'), 'admin sees it locked');
+});
+
+test('HTTP: delete a survey: confirmation first, blocked once responses exist', function (): void {
+    [$jar] = http_admin_session('sv-del@example.org');
+    $free = http_survey_create($jar, 'Delete me', 'anonymous', false);
+    $path = '/en/admin/survey-delete?id=' . $free['id'];
+    $confirm = http_request('GET', $path, [], $jar);
+    same(200, $confirm['status'], 'GET asks');
+    ok(str_contains($confirm['body'], 'Delete me') && str_contains($confirm['body'], 'method="post"'), 'names it, POST form');
+    ok(Surveys::find((int) $free['id']) !== null, 'GET deleted nothing');
+    $csrf = http_csrf($confirm['body']);
+    same(400, http_request('POST', $path, [], $jar)['status'], 'POST without CSRF: 400');
+    ok(Surveys::find((int) $free['id']) !== null, 'still there');
+    $r = http_request('POST', $path, ['_csrf' => $csrf], $jar);
+    same([303, '/en/admin/surveys'], [$r['status'], http_location($r)], 'deleted, PRG to the list');
+    same(null, Surveys::find((int) $free['id']), 'gone');
+    same(404, http_request('GET', $path, [], $jar)['status'], 'the confirmation is gone too');
+
+    $kept = http_survey_create($jar, 'Has answers', 'anonymous', false);
+    $kid = (int) $kept['id'];
+    http_survey_question($jar, $kid, 'Q?', false);
+    http_survey_post($jar, $kid, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    $anon = [];
+    $p = '/en/survey/' . $kept['slug'];
+    $form = http_form_token(http_request('GET', $p, [], $anon)['body']);
+    $qid = (int) Questions::listForSurvey($kid)[0]['id'];
+    same(303, http_request('POST', $p, ['_form' => $form, 'q' => [$qid => 'a']], $anon)['status'], 'a response arrives');
+    $path = '/en/admin/survey-delete?id=' . $kid;
+    $r = http_request('GET', $path, [], $jar);
+    same(302, $r['status'], 'GET with responses: refused with a redirect');
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $kid, [], $jar)['body'];
+    ok(str_contains($edit, 'cannot be deleted') , 'the edit page says why');
+    $csrf = http_csrf(http_request('GET', '/en/admin/survey-add', [], $jar)['body']);
+    $r = http_request('POST', $path, ['_csrf' => $csrf], $jar);
+    same(303, $r['status'], 'POST with responses: refused with PRG');
+    ok(Surveys::find($kid) !== null && Responses::count($kid) === 1, 'survey and response are intact');
+});
+
+test('HTTP: a member with create_surveys_allowed (not an admin) works on their own surveys only', function (): void {
+    [$adminJar] = http_admin_session('sc-admin@example.org');
+    $adminSurvey = http_survey_create($adminJar, 'Admin survey', 'anonymous', false);
+    http_survey_question($adminJar, (int) $adminSurvey['id'], 'Admin question?', false);
+
+    $id = Members::create('sc-creator@example.org', false, null, null, true);
+    Users::create($id, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    Members::markClaimed($id);
+    $user = Users::findByEmail('sc-creator@example.org');
+    same([false, true, true], [user_is_admin($user), user_can_create_surveys($user), ($user['create_surveys_allowed'] ?? null) === true], 'the flag as the app reads it');
+
+    // where they land after signing in
+    $jar = [];
+    $r = http_login($jar, 'sc-creator@example.org');
+    same([303, '/en/admin/surveys'], [$r['status'], http_location($r)], 'no next: the survey list');
+    $fresh = [];
+    $r = http_login($fresh, 'sc-creator@example.org', SS_HTTP_PASSWORD, ['next' => '/en/admin/members']);
+    same([303, '/en/admin/surveys'], [$r['status'], http_location($r)], 'a next outside the survey pages is not followed');
+    $fresh = [];
+    $r = http_login($fresh, 'sc-creator@example.org', SS_HTTP_PASSWORD, ['next' => '/en/admin/survey-edit?id=' . $adminSurvey['id']]);
+    same([303, '/en/admin/survey-edit?id=' . $adminSurvey['id']], [$r['status'], http_location($r)], 'a survey page as next is followed');
+
+    // the page and what surrounds it
+    $list = http_request('GET', '/en/admin/surveys', [], $jar);
+    same(200, $list['status'], 'the survey list');
+    ok(str_contains($list['body'], '<aside class="admin-sidebar"') && str_contains($list['body'], 'href="/en/admin/surveys"'), 'sidebar with the surveys entry');
+    ok(!str_contains($list['body'], 'href="/en/admin/members"') && !str_contains($list['body'], 'href="/en/admin/settings"') && !str_contains($list['body'], 'admin-search'), 'no member, website or search items');
+    ok(!str_contains($list['body'], 'Admin survey'), 'the list shows only their own surveys');
+    foreach (['/en/admin', '/en/admin/members', '/en/admin/member-add', '/en/admin/settings', '/en/admin/pages'] as $path) {
+        same(403, http_request('GET', $path, [], $jar)['status'], 'still admin only: ' . $path);
+    }
+
+    // create, edit and delete their own survey
+    same(400, http_request('POST', '/en/admin/survey-add', ['title' => 'No token', 'default_locale' => 'en', 'answer_mode' => 'anonymous'], $jar)['status'], 'CSRF is still required');
+    $own = http_survey_create($jar, 'Creator survey', 'anonymous', false);
+    same($id, (int) $own['created_by'], 'created_by is the creator');
+    ok(str_contains(http_request('GET', '/en/admin/surveys', [], $jar)['body'], 'Creator survey'), 'it is in their list');
+    http_survey_question($jar, (int) $own['id'], 'Own question?', false);
+    $r = http_survey_post($jar, (int) $own['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    ok(http_survey_ok($r), 'they can open it');
+
+    // someone else's survey: forbidden, nothing changes
+    $theirs = '/en/admin/survey-edit?id=' . $adminSurvey['id'];
+    same(403, http_request('GET', $theirs, [], $jar)['status'], 'edit page of another survey: 403');
+    same(403, http_request('GET', '/en/admin/survey-delete?id=' . $adminSurvey['id'], [], $jar)['status'], 'delete page of another survey: 403');
+    $csrf = http_csrf($list['body']);
+    same(403, http_request('POST', $theirs, ['_csrf' => $csrf, 'action' => 'save_settings', 'status' => 'open'], $jar)['status'], 'POST to another survey: 403');
+    same(403, http_request('POST', '/en/admin/survey-delete?id=' . $adminSurvey['id'], ['_csrf' => $csrf], $jar)['status'], 'delete POST of another survey: 403');
+    $kept = Surveys::find((int) $adminSurvey['id']);
+    same(['draft', 1], [$kept['status'], count(Questions::listForSurvey((int) $adminSurvey['id']))], 'the admin survey is untouched');
+
+    // deleting their own, with the confirmation step
+    $del = '/en/admin/survey-delete?id=' . $own['id'];
+    $confirm = http_request('GET', $del, [], $jar);
+    same(200, $confirm['status'], 'confirmation');
+    $r = http_request('POST', $del, ['_csrf' => http_csrf($confirm['body'])], $jar);
+    same([303, '/en/admin/surveys'], [$r['status'], http_location($r)], 'deleted');
+    same(null, Surveys::find((int) $own['id']), 'gone');
+
+    // the account menu
+    ok(str_contains(http_request('GET', '/en/password-change', [], $jar)['body'], 'href="/en/admin/surveys"'), 'the account menu links to the surveys');
+
+    // revoking the flag closes the door at once
+    Members::setCreateSurveysAllowed($id, false);
+    same(403, http_request('GET', '/en/admin/surveys', [], $jar)['status'], 'without the flag: 403 again');
+});
+
+test('HTTP: identified survey: a member answers once, the second try gets the neutral message', function (): void {
+    [$jar] = http_admin_session('once-admin@example.org');
+    $survey = http_survey_create($jar, 'Once only', 'identified', false);
+    $sid = (int) $survey['id'];
+    http_survey_question($jar, $sid, 'Your view?', true);
+    http_survey_post($jar, $sid, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    $path = '/en/survey/' . $survey['slug'];
+    $qid = (int) Questions::listForSurvey($sid)[0]['id'];
+
+    $memberId = http_person('once-member@example.org', false);
+    $member = [];
+    http_login($member, 'once-member@example.org');
+    $page = http_request('GET', $path, [], $member);
+    ok(str_contains($page['body'], '<textarea'), 'first visit: the form');
+    $csrf = http_csrf($page['body']);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'First']], $member);
+    same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'first answer accepted');
+    ok(str_contains(http_request('GET', $path . '?thanks=1', [], $member)['body'], 'Thank you'), 'the thank-you page still works');
+
+    $again = http_request('GET', $path, [], $member);
+    same(200, $again['status'], 'second visit: a normal page, not an error');
+    ok(str_contains($again['body'], 'Already answered') && !str_contains($again['body'], '<textarea'), 'neutral message, no form');
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Second']], $member);
+    same(200, $r['status'], 'second POST: the same message, no error');
+    ok(str_contains($r['body'], 'Already answered'), 'says so');
+    same(400, http_request('POST', $path, ['q' => [$qid => 'Second']], $member)['status'], 'CSRF is checked first');
+    same(1, Responses::count($sid), 'still one response');
+    same(true, Responses::hasResponded($sid, $memberId), 'stored for the member');
+
+    // another member is not affected
+    http_person('once-member2@example.org', false);
+    $second = [];
+    http_login($second, 'once-member2@example.org');
+    $page2 = http_request('GET', $path, [], $second);
+    ok(str_contains($page2['body'], '<textarea'), 'another member sees the form');
+    same(303, http_request('POST', $path, ['_csrf' => http_csrf($page2['body']), 'q' => [$qid => 'Mine']], $second)['status'], 'and can answer');
+    same(2, Responses::count($sid), 'two responses');
+});
+
+foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 @unlink($setupToken);

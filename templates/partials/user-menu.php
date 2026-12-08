@@ -17,6 +17,8 @@ $menuName = user_label($headerUser);
         <ul class="list-unstyled mb-0">
 <?php if (user_is_admin($headerUser)): ?>
             <li><a href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a></li>
+<?php elseif (user_can_create_surveys($headerUser)): ?>
+            <li><a href="<?= e(url('admin/surveys')) ?>"><?= t('admin.nav.surveys') ?></a></li>
 <?php endif; ?>
             <li><a href="<?= e(url('password-change')) ?>"><?= t('change.title') ?></a></li>
             <li>

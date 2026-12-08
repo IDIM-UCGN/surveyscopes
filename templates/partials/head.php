@@ -26,6 +26,9 @@ if (str_starts_with($ogImage, '/')) {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+<?php if (!empty($noReferrer)): ?>
+    <meta name="referrer" content="no-referrer">
+<?php endif; ?>
     <title><?= e($fullTitle) ?></title>
 <?php if ($description !== ''): ?>
     <meta name="description" content="<?= e($description) ?>">
