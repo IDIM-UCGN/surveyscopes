@@ -325,7 +325,7 @@ return [
     'survey.texts' => 'Title and description',
     'survey.texts_fallback_help' => 'Without a title here, participants who use this language see the survey in {language}.',
     'survey.description_field' => 'Description',
-    'survey.description_help' => 'Optional. Shown above the questions and on the survey list. Formatting: blank line = new paragraph, **bold**, *italic*.',
+    'survey.description_help' => 'Optional. Shown above the questions and on the survey list.',
     'survey.questions' => 'Questions',
     'survey.questions_none' => 'No questions yet.',
     'survey.position' => 'Position',

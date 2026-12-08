@@ -325,7 +325,7 @@ return [
     'survey.texts' => 'Titel und Beschreibung',
     'survey.texts_fallback_help' => 'Ohne Titel hier sehen Teilnehmende, die diese Sprache nutzen, die Umfrage auf {language}.',
     'survey.description_field' => 'Beschreibung',
-    'survey.description_help' => 'Optional. Wird über den Fragen und in der Umfrageliste angezeigt. Formatierung: Leerzeile = neuer Absatz, **fett**, *kursiv*.',
+    'survey.description_help' => 'Optional. Wird über den Fragen und in der Umfrageliste angezeigt.',
     'survey.questions' => 'Fragen',
     'survey.questions_none' => 'Noch keine Fragen.',
     'survey.position' => 'Position',

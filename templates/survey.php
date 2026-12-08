@@ -26,7 +26,7 @@ declare(strict_types=1);
 <?php else: ?>
             <h1 class="display-6 fw-bold mb-2"><?= e($text['title']) ?></h1>
 <?php if ($text['description'] !== ''): ?>
-            <div class="lead mb-3"><?= markup($text['description']) ?></div>
+            <div class="lead mb-3"><?= nl2br(e($text['description'])) ?></div>
 <?php endif; ?>
 <?php if ($fallbackLocale !== null): ?>
             <p class="text-body-secondary small"><?= t('survey.fallback_notice', ['{language}' => locale_name($fallbackLocale)]) ?></p>

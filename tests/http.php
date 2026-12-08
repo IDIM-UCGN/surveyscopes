@@ -1776,6 +1776,24 @@ test('HTTP: a member with create_surveys_allowed (not an admin) works on their o
     same(403, http_request('GET', '/en/admin/surveys', [], $jar)['status'], 'without the flag: 403 again');
 });
 
+test('HTTP: the survey description is plain text: nothing is parsed, HTML is escaped, line breaks stay', function (): void {
+    [$jar] = http_admin_session('sv-plaintext@example.org');
+    $survey = http_survey_create($jar, 'Plain text', 'anonymous', true);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'Question?', false);
+    $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Plain text', 'description' => "**bold** and *italic*\n\n## Heading <script>alert(1)</script> [link](https://example.org)"]);
+    ok(http_survey_ok($r), 'description saved');
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    $anon = [];
+    $body = http_request('GET', '/en/survey/' . $survey['slug'], [], $anon)['body'];
+    ok(str_contains($body, '**bold** and *italic*') && str_contains($body, '## Heading'), 'markers are shown literally');
+    ok(!str_contains($body, '<strong>') && !str_contains($body, '<em>') && !str_contains($body, '<h2>') && !str_contains($body, 'href="https://example.org"'), 'no bold, italic, heading or link is created');
+    ok(!str_contains($body, '<script>alert(1)') && str_contains($body, '&lt;script&gt;alert(1)&lt;/script&gt;'), 'HTML is escaped');
+    ok(str_contains($body, "<br />\n<br />"), 'the blank line still breaks the text');
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    ok(!str_contains($edit, 'Formatting:'), 'the edit page no longer promises formatting');
+});
+
 test('HTTP: identified survey: a member answers once, the second try gets the neutral message', function (): void {
     [$jar] = http_admin_session('once-admin@example.org');
     $survey = http_survey_create($jar, 'Once only', 'identified', false);
