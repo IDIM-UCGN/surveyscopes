@@ -110,19 +110,17 @@ final class Surveys
     }
 
     /**
-     * Change answer mode and visibility. Only while the mode is not locked
-     * (answer_mode_locked_at is NULL): the statement itself checks it, so a
-     * response that arrives meanwhile wins. Returns false if the survey is locked
-     * (nothing changed).
+     * Change answer mode and visibility, at any time, also after responses exist.
+     * Responses already stored keep how they were collected. assertMode() and the
+     * table's CHECK keep an identified survey from being public. A response being
+     * written at the same moment is serialized by the survey row lock (see
+     * Responses::submit()).
      */
-    public static function setAccess(int $id, string $mode, bool $isPublic): bool
+    public static function setAccess(int $id, string $mode, bool $isPublic): void
     {
         self::assertMode($mode, $isPublic);
-        db()->prepare('UPDATE surveys SET answer_mode = ?, is_public = ?, updated_at = ?
-            WHERE id = ? AND answer_mode_locked_at IS NULL')->execute([$mode, $isPublic ? 1 : 0, db_now(), $id]);
-        $stmt = db()->prepare('SELECT answer_mode_locked_at IS NULL FROM surveys WHERE id = ?');
-        $stmt->execute([$id]);
-        return (int) $stmt->fetchColumn() === 1;
+        db()->prepare('UPDATE surveys SET answer_mode = ?, is_public = ?, updated_at = ? WHERE id = ?')
+            ->execute([$mode, $isPublic ? 1 : 0, db_now(), $id]);
     }
 
     /**
@@ -213,7 +211,6 @@ final class Surveys
         $row['id'] = (int) $row['id'];
         $row['created_by'] = (int) $row['created_by'];
         $row['is_public'] = (int) $row['is_public'] === 1;
-        $row['locked'] = $row['answer_mode_locked_at'] !== null;
         $row['response_count'] = (int) ($row['response_count'] ?? 0);
         return $row;
     }

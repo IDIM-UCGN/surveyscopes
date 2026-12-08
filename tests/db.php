@@ -1137,7 +1137,7 @@ test('Surveys: create, find, slug, translations and fallback', function (): void
     $owner = survey_test_owner();
     $id = Surveys::create('de', 'Meine Umfrage', 'anonymous', false, $owner);
     $s = Surveys::find($id);
-    same(['de', 'draft', 'anonymous', false, false, $owner, 0], [$s['default_locale'], $s['status'], $s['answer_mode'], $s['is_public'], $s['locked'], $s['created_by'], $s['response_count']], 'a new survey is an unlocked draft');
+    same(['de', 'draft', 'anonymous', false, null, $owner, 0], [$s['default_locale'], $s['status'], $s['answer_mode'], $s['is_public'], $s['answer_mode_locked_at'], $s['created_by'], $s['response_count']], 'a new survey is a draft without a first-response time');
     ok(preg_match('/\A[0-9a-f]{32}\z/', $s['slug']) === 1, 'the slug is 32 random hex characters');
     $other = Surveys::create('de', 'Zweite', 'anonymous', false, $owner);
     ok(Surveys::find($other)['slug'] !== $s['slug'], 'slugs differ');
@@ -1218,14 +1218,14 @@ test('Questions: order, prompts per locale, update, delete; a question with answ
     throws(PDOException::class, fn () => db()->exec("DELETE FROM questions WHERE id = $q1"), 'the foreign key itself also refuses');
 });
 
-test('Responses::submit: identity must fit the mode, only open surveys, first answer locks the mode', function (): void {
+test('Responses::submit: identity must fit the mode, only open surveys, first response time is recorded', function (): void {
     [$anon, [$qa, $qb]] = survey_test_open('anonymous', true, 2);
     $member = survey_test_owner('survey-answerer@example.org');
-    same(false, Surveys::find($anon)['locked'], 'not locked before the first answer');
+    same(null, Surveys::find($anon)['answer_mode_locked_at'], 'no first-response time before the first answer');
 
     same(null, Responses::submit($anon, $member, 'en', [$qa => 'x']), 'a member id on an anonymous survey is refused');
     same(0, Responses::count($anon), 'nothing stored');
-    same(false, Surveys::find($anon)['locked'], 'and no lock');
+    same(null, Surveys::find($anon)['answer_mode_locked_at'], 'a refused response records nothing');
 
     $id = Responses::submit($anon, null, 'en', [$qa => "line 1\nline 2", $qb => '', 999999 => 'foreign question']);
     ok($id !== null, 'anonymous response stored');
@@ -1233,18 +1233,26 @@ test('Responses::submit: identity must fit the mode, only open surveys, first an
     same([null, 'submitted', 'en', gmdate('Y-m-d')], [$r['member_id'], $r['status'], $r['locale'], $r['created_at']], 'no member, submitted, locale, date only');
     ok(preg_match('/\A[0-9a-f]{32}\z/', (string) $r['anon_id']) === 1, 'random anon_id');
     same([$qa => "line 1\nline 2"], $r['answers'], 'only the answered question of this survey is stored');
-    same(true, Surveys::find($anon)['locked'], 'the first response locks the mode');
+    ok(Surveys::find($anon)['answer_mode_locked_at'] !== null, 'the first response records its time');
     $lockedAt = Surveys::find($anon)['answer_mode_locked_at'];
     Responses::submit($anon, null, 'en', [$qa => 'second']);
-    same($lockedAt, Surveys::find($anon)['answer_mode_locked_at'], 'a later response does not move the lock time');
+    same($lockedAt, Surveys::find($anon)['answer_mode_locked_at'], 'a later response does not move that time');
     same(2, Responses::count($anon), 'two responses');
     $ids = db()->query("SELECT anon_id FROM responses WHERE survey_id = $anon")->fetchAll(PDO::FETCH_COLUMN);
     same(2, count(array_unique($ids)), 'different anon ids');
 
-    same(false, Surveys::setAccess($anon, 'anonymous', false), 'the visibility can no longer be changed (returns false)');
-    same(true, Surveys::find($anon)['is_public'], 'and did not change');
-    same(false, Surveys::setAccess($anon, 'identified', false), 'nor the mode');
-    same('anonymous', Surveys::find($anon)['answer_mode'], 'still anonymous');
+    // mode and visibility stay editable after responses exist; the stored responses are left as they were
+    Surveys::setAccess($anon, 'anonymous', false);
+    same(false, Surveys::find($anon)['is_public'], 'the visibility can be changed after responses');
+    Surveys::setAccess($anon, 'identified', false);
+    same('identified', Surveys::find($anon)['answer_mode'], 'so can the mode');
+    same(2, Responses::count($anon), 'the responses are still there');
+    same([null, 32], [Responses::find($id)['member_id'], strlen((string) Responses::find($id)['anon_id'])], 'and keep how they were collected');
+    throws(InvalidArgumentException::class, fn () => Surveys::setAccess($anon, 'identified', true), 'an identified survey still cannot be public');
+    same('identified', Surveys::find($anon)['answer_mode'], 'the refused change left it as it was');
+    throws(PDOException::class, fn () => db()->exec("UPDATE surveys SET is_public = 1 WHERE id = $anon"), 'the table CHECK refuses it too');
+    Surveys::setAccess($anon, 'anonymous', true);
+    same(['anonymous', true], [Surveys::find($anon)['answer_mode'], Surveys::find($anon)['is_public']], 'and back');
 
     [$ident, [$qi]] = survey_test_open('identified', false, 1);
     same(null, Responses::submit($ident, null, 'en', [$qi => 'x']), 'no member on an identified survey is refused');
@@ -1326,7 +1334,7 @@ test('Responses::submit rolls back completely if storing an answer fails', funct
         db()->exec('RENAME TABLE answers_hidden TO answers');
     }
     same(0, Responses::count($sid), 'no response left behind');
-    same(false, Surveys::find($sid)['locked'], 'no lock');
+    same(null, Surveys::find($sid)['answer_mode_locked_at'], 'no first-response time');
     same(false, db()->inTransaction(), 'no open transaction');
 });
 

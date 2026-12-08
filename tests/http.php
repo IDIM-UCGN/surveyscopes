@@ -1432,7 +1432,7 @@ test('HTTP: create a survey: mode required, identified cannot be public, draft w
 
     $survey = http_survey_create($jar, 'Campus survey', 'anonymous', true);
     same('draft', $survey['status'], 'starts as a draft');
-    same(['anonymous', 1, $adminId, null], [$survey['answer_mode'], (int) $survey['is_public'], (int) $survey['created_by'], $survey['answer_mode_locked_at']], 'mode, public, creator, not locked');
+    same(['anonymous', 1, $adminId, null], [$survey['answer_mode'], (int) $survey['is_public'], (int) $survey['created_by'], $survey['answer_mode_locked_at']], 'mode, public, creator, no first-response time');
     ok(preg_match('/\A[0-9a-f]{32}\z/', (string) $survey['slug']) === 1, 'a 32 character random slug');
     $list = http_request('GET', '/en/admin/surveys', [], $jar)['body'];
     ok(str_contains($list, 'Campus survey') && str_contains($list, 'href="/en/admin/survey-add"'), 'the list shows it and links to create');
@@ -1460,7 +1460,7 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     $page = http_request('GET', $path, [], $jar)['body'];
     ok(str_contains($page, 'class="admin-page'), 'uses the admin layout wrapper');
 
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     ok(!http_survey_ok($r), 'opening without questions: refused');
     same('draft', Surveys::find($id)['status'], 'opening without a question is refused');
 
@@ -1494,12 +1494,12 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => '', 'description' => ''], '&locale=en');
     ok(!http_survey_ok($r), 'the default language needs a title');
 
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'bogus', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'bogus', 'answer_mode' => 'anonymous']);
     same('draft', Surveys::find($id)['status'], 'unknown status refused');
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'access_posted' => '1', 'answer_mode' => 'identified', 'is_public' => '1']);
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'is_public' => '1']);
     ok(!http_survey_ok($r), 'identified and public refused');
     same(['anonymous', 0], [Surveys::find($id)['answer_mode'], (int) Surveys::find($id)['is_public']], 'unchanged');
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
     ok(http_survey_ok($r), 'now it can be opened');
     same(['open', 1], [Surveys::find($id)['status'], (int) Surveys::find($id)['is_public']], 'open and public');
 
@@ -1519,9 +1519,9 @@ test('HTTP: public survey list and gating: draft, closed, secret, fallback', fun
     foreach ([$public, $secret, $closed] as $s) {
         http_survey_question($jar, (int) $s['id'], 'Question?', false);
     }
-    http_survey_post($jar, (int) $public['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
-    http_survey_post($jar, (int) $secret['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
-    http_survey_post($jar, (int) $closed['id'], ['action' => 'save_settings', 'status' => 'closed', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    http_survey_post($jar, (int) $public['id'], ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    http_survey_post($jar, (int) $secret['id'], ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
+    http_survey_post($jar, (int) $closed['id'], ['action' => 'save_settings', 'status' => 'closed', 'answer_mode' => 'anonymous', 'is_public' => '1']);
     http_survey_post($jar, (int) $secret['id'], ['action' => 'save_translation', 'title' => 'Geheim', 'description' => ''], '&locale=de');
 
     $anon = [];
@@ -1565,7 +1565,7 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     $id = (int) $survey['id'];
     http_survey_question($jar, $id, 'Required one', true);
     http_survey_question($jar, $id, 'Optional one', false);
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     $qs = Questions::listForSurvey($id);
     $req = (int) $qs[0]['id'];
     $opt = (int) $qs[1]['id'];
@@ -1584,11 +1584,11 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     ok(str_contains($r['body'], 'typed'), 'the typed values come back');
     same(0, Responses::count($id), 'nothing stored');
 
-    // an unlocked survey can still change its mode
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    // the mode can change before the first answer
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
     ok(http_survey_ok($r), 'before the first answer the mode can change');
     same('identified', Surveys::find($id)['answer_mode'], 'and it did');
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
 
     $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'My answer', $opt => '']], $anon);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'success: PRG to the thank-you state');
@@ -1599,22 +1599,27 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     same('submitted', $row['status'], 'submitted');
     same(date('Y-m-d'), $row['created_at'], 'date only');
     same(1, (int) db()->query('SELECT COUNT(*) FROM answers WHERE response_id = ' . (int) $row['id'])->fetchColumn(), 'only the non-empty answer is stored');
-    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'the first response locks the mode');
+    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'the first response time is recorded');
     $thanks = http_request('GET', $path . '?thanks=1', [], $anon);
     ok(str_contains($thanks['body'], 'Thank you') && !str_contains($thanks['body'], '<textarea'), 'thank-you state');
 
-    // locked: the UI shows the fieldset disabled, POST changes are refused
+    // after the first response the mode and visibility are still editable (the form is not disabled)
     $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
-    ok(str_contains($edit, '<fieldset') && str_contains($edit, 'disabled') && str_contains($edit, 'because the first answer has been given'), 'locked and explained');
-    ok(!str_contains($edit, 'name="access_posted"'), 'no access marker when locked');
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
-    ok(!http_survey_ok($r), 'changing the mode after the first answer is refused');
-    same('anonymous', Surveys::find($id)['answer_mode'], 'unchanged');
-    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'closed']);
-    ok(http_survey_ok($r), 'status can still change');
+    ok(!str_contains($edit, '<fieldset class="mb-3" disabled') && !preg_match('#<fieldset[^>]*disabled#', $edit), 'the access fieldset is not disabled');
+    ok(str_contains($edit, 'Answers already given keep the way they were collected'), 'a note says what happens to the answers already given');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
+    ok(http_survey_ok($r), 'changing the mode after the first answer is saved');
+    same('identified', Surveys::find($id)['answer_mode'], 'now identified');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified', 'is_public' => '1']);
+    ok(!http_survey_ok($r), 'identified and public is still refused');
+    same([false, 1], [(bool) Surveys::find($id)['is_public'], Responses::count($id)], 'nothing changed, the response is still there');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    ok(http_survey_ok($r), 'back to anonymous and public');
+    same(['anonymous', true], [Surveys::find($id)['answer_mode'], (bool) Surveys::find($id)['is_public']], 'saved');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'closed', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    ok(http_survey_ok($r), 'status can change');
     same('closed', Surveys::find($id)['status'], 'closed');
-    same('anonymous', Surveys::find($id)['answer_mode'], 'and the mode is intact');
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open']);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
 
     // a question with answers cannot be deleted
     $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $req]);
@@ -1643,7 +1648,7 @@ test('HTTP: identified surveys need a signed-in member; any member may answer', 
     $survey = http_survey_create($jar, 'Members only', 'identified', false);
     $id = (int) $survey['id'];
     http_survey_question($jar, $id, 'Who are you?', true);
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
     $path = '/en/survey/' . $survey['slug'];
 
     $anon = [];
@@ -1669,8 +1674,7 @@ test('HTTP: identified surveys need a signed-in member; any member may answer', 
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'a plain member can answer');
     $row = db()->query('SELECT * FROM responses WHERE survey_id = ' . $id)->fetch();
     same([$memberId, null], [(int) $row['member_id'], $row['anon_id']], 'linked to the member, no anon_id');
-    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'locked');
-    ok(str_contains(http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'], 'because the first answer has been given'), 'admin sees it locked');
+    ok(Surveys::find($id)['answer_mode_locked_at'] !== null, 'first-response time recorded');
 });
 
 test('HTTP: delete a survey: confirmation first, blocked once responses exist', function (): void {
@@ -1692,7 +1696,7 @@ test('HTTP: delete a survey: confirmation first, blocked once responses exist', 
     $kept = http_survey_create($jar, 'Has answers', 'anonymous', false);
     $kid = (int) $kept['id'];
     http_survey_question($jar, $kid, 'Q?', false);
-    http_survey_post($jar, $kid, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    http_survey_post($jar, $kid, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     $anon = [];
     $p = '/en/survey/' . $kept['slug'];
     $form = http_form_token(http_request('GET', $p, [], $anon)['body']);
@@ -1747,7 +1751,7 @@ test('HTTP: a member with create_surveys_allowed (not an admin) works on their o
     same($id, (int) $own['created_by'], 'created_by is the creator');
     ok(str_contains(http_request('GET', '/en/admin/surveys', [], $jar)['body'], 'Creator survey'), 'it is in their list');
     http_survey_question($jar, (int) $own['id'], 'Own question?', false);
-    $r = http_survey_post($jar, (int) $own['id'], ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous']);
+    $r = http_survey_post($jar, (int) $own['id'], ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     ok(http_survey_ok($r), 'they can open it');
 
     // someone else's survey: forbidden, nothing changes
@@ -1783,7 +1787,7 @@ test('HTTP: the survey description is plain text: nothing is parsed, HTML is esc
     http_survey_question($jar, $id, 'Question?', false);
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Plain text', 'description' => "**bold** and *italic*\n\n## Heading <script>alert(1)</script> [link](https://example.org)"]);
     ok(http_survey_ok($r), 'description saved');
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'anonymous', 'is_public' => '1']);
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
     $anon = [];
     $body = http_request('GET', '/en/survey/' . $survey['slug'], [], $anon)['body'];
     ok(str_contains($body, '**bold** and *italic*') && str_contains($body, '## Heading'), 'markers are shown literally');
@@ -1799,7 +1803,7 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     $survey = http_survey_create($jar, 'Once only', 'identified', false);
     $sid = (int) $survey['id'];
     http_survey_question($jar, $sid, 'Your view?', true);
-    http_survey_post($jar, $sid, ['action' => 'save_settings', 'status' => 'open', 'access_posted' => '1', 'answer_mode' => 'identified']);
+    http_survey_post($jar, $sid, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
     $path = '/en/survey/' . $survey['slug'];
     $qid = (int) Questions::listForSurvey($sid)[0]['id'];
 

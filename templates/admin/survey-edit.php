@@ -8,7 +8,6 @@ declare(strict_types=1);
  * @var string $selfBase @var ?string $error @var ?string $notice
  */
 $default = (string) $survey['default_locale'];
-$locked = (bool) $survey['locked'];
 $self = $selfBase . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '');
 $localeUrl = static fn (string $code): string => $selfBase . ($code !== $default ? '&locale=' . rawurlencode($code) : '');
 $link = url('survey/' . (string) $survey['slug'], null, true);
@@ -41,10 +40,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                     </select>
                     <div class="form-text"><?= t('survey.status_help') ?></div>
                 </div>
-<?php if (!$locked): ?>
-                <input type="hidden" name="access_posted" value="1">
-<?php endif; ?>
-                <fieldset class="mb-3"<?= $locked ? ' disabled' : '' ?>>
+                <fieldset class="mb-3">
                     <legend class="form-label fs-6"><?= t('survey.answer_mode') ?></legend>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" name="answer_mode" id="mode-anonymous" value="anonymous"<?= $survey['answer_mode'] === 'anonymous' ? ' checked' : '' ?>>
@@ -60,8 +56,8 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                         <div class="form-text"><?= t('survey.is_public_help') ?></div>
                     </div>
                 </fieldset>
-<?php if ($locked): ?>
-                <div class="alert alert-info small" role="note"><?= t('survey.locked_help') ?></div>
+<?php if ($survey['response_count'] > 0): ?>
+                <div class="alert alert-info small" role="note"><?= t('survey.mode_change_help') ?></div>
 <?php endif; ?>
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
             </form>

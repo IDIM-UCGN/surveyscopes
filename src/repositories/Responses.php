@@ -66,7 +66,7 @@ final class Responses
                     $insert->execute([$responseId, (int) $questionId, $value]);
                 }
             }
-            // From now on the answer mode and visibility cannot change.
+            // When the first response arrived: a record only, nothing is gated on it (mode and visibility stay editable).
             db()->prepare('UPDATE surveys SET answer_mode_locked_at = ? WHERE id = ? AND answer_mode_locked_at IS NULL')
                 ->execute([$now, $surveyId]);
             if ($own) {

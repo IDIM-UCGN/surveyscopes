@@ -48,17 +48,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $status = $field('status');
         $mode = $field('answer_mode');
         $isPublic = $field('is_public') === '1';
-        if ($survey['locked']) {
-            // Once the first answer is in, the mode and visibility stay as they are. The form
-            // disables those fields then (disabled fields are not sent); a form that does send
-            // them (an old page, a forged request) with other values is refused.
-            if ($field('access_posted') === '1'
-                && ($field('answer_mode') !== (string) $survey['answer_mode'] || ($field('is_public') === '1') !== (bool) $survey['is_public'])) {
-                $back('survey.locked_error');
-            }
-            $mode = (string) $survey['answer_mode'];
-            $isPublic = (bool) $survey['is_public'];
-        }
         if (!in_array($status, Surveys::STATUSES, true)) {
             $back('survey.invalid_status');
         }
@@ -71,9 +60,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         if ($status === 'open' && Questions::count($id) === 0) {
             $back('survey.no_questions');
         }
-        if (!$survey['locked'] && !Surveys::setAccess($id, $mode, $isPublic)) {
-            $back('survey.locked_error'); // the first answer arrived meanwhile
-        }
+        Surveys::setAccess($id, $mode, $isPublic);
         Surveys::setStatus($id, $status);
         $back(null);
     }

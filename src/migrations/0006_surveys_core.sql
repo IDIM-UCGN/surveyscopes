@@ -3,7 +3,8 @@
 --
 -- surveys: slug is a long random string made by the application, used for both public
 --   and secret links; nobody edits it. answer_mode is 'anonymous' or 'identified'
---   (the creator must choose); it is locked by answer_mode_locked_at at the first answer.
+--   (the creator must choose); it may be changed later. answer_mode_locked_at is set when the
+--   first response arrives, as a record of that moment; nothing is gated on it.
 --   An identified survey is never public.
 -- questions.type: only 'text' for now. To allow more types later, follow 0004:
 --   ALTER TABLE questions DROP CONSTRAINT chk_questions_type;
