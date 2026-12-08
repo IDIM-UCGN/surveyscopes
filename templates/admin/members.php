@@ -87,6 +87,4 @@ $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no')
 <?php endif; ?>
         </span>
     </nav>
-
-    <p class="mt-4"><a href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a></p>
 </main>

@@ -870,6 +870,8 @@ test('HTTP: member list: search, paging, state, pending admins', function (): vo
     same(200, $page['status'], 'list page');
     same(50, substr_count($page['body'], '/en/admin/member?id='), '50 rows on the first page');
     ok(str_contains($page['body'], '55 member(s), page 1 of 2'), 'count and page shown');
+    $main = (string) substr($page['body'], (int) strpos($page['body'], '<main'));
+    ok(!str_contains($main, 'href="/en/admin"'), 'no extra link back to the dashboard in the page content (the sidebar has it)');
     ok(str_contains($page['body'], 'href="/en/admin/members?q=httppg&amp;page=2"'), 'next page link keeps the search');
     ok(!str_contains($page['body'], 'page=0') && !str_contains($page['body'], '>Previous<'), 'no previous link on page 1');
     ok(str_contains($page['body'], 'httppg01@example.org') && !str_contains($page['body'], 'httppg51@example.org'), 'page 1 content');
