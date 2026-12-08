@@ -286,7 +286,7 @@ return [
     'survey.default_locale_help' => 'Die Umfrage wird zuerst in dieser Sprache geschrieben. Andere Sprachen greifen darauf zurück, wo ihnen Texte fehlen.',
     'survey.answer_mode' => 'Wer antwortet, und wie',
     'survey.mode_anonymous_help' => 'Keine Anmeldung, kein Cookie. Antworten lassen sich keiner Person zuordnen.',
-    'survey.mode_identified_help' => 'Mitglieder müssen sich anmelden. Ihre Antworten werden mit ihrem Konto verknüpft.',
+    'survey.mode_identified_help' => 'Mitglieder müssen sich anmelden. Ihre Antworten werden mit ihrem Konto verknüpft. Bis es Einladungen gibt, kann jedes registrierte Mitglied mit dem Link teilnehmen.',
     'survey.mode_choose_help' => 'Sie müssen wählen. Sie können es später ändern.',
     'survey.is_public' => 'Auf der öffentlichen Umfrageseite auflisten',
     'survey.is_public_help' => 'Nur für anonyme Umfragen. Ohne diese Option ist die Umfrage nur über ihren geheimen Link erreichbar.',

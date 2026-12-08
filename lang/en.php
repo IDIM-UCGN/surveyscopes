@@ -286,7 +286,7 @@ return [
     'survey.default_locale_help' => 'The survey is written in this language first. Other languages fall back to it where they have no text.',
     'survey.answer_mode' => 'Who answers, and how',
     'survey.mode_anonymous_help' => 'No login, no cookie. Answers cannot be linked to a person.',
-    'survey.mode_identified_help' => 'Members must sign in. Their answers are linked to their account.',
+    'survey.mode_identified_help' => 'Members must sign in. Their answers are linked to their account. Until invitations exist, every registered member who has the link can take part.',
     'survey.mode_choose_help' => 'You must choose. You can change it later.',
     'survey.is_public' => 'List on the public surveys page',
     'survey.is_public_help' => 'Only for anonymous surveys. Without it the survey is reachable only through its secret link.',

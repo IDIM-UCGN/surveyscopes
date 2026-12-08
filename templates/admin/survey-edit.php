@@ -49,6 +49,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                     <div class="form-check">
                         <input class="form-check-input" type="radio" name="answer_mode" id="mode-identified" value="identified"<?= $survey['answer_mode'] === 'identified' ? ' checked' : '' ?>>
                         <label class="form-check-label" for="mode-identified"><?= t('survey.mode.identified') ?></label>
+                        <div class="form-text"><?= t('survey.mode_identified_help') ?></div>
                     </div>
                     <div class="form-check mt-3">
                         <input class="form-check-input" type="checkbox" id="survey-public" name="is_public" value="1"<?= $survey['is_public'] ? ' checked' : '' ?>>

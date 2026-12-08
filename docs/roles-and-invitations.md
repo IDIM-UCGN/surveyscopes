@@ -93,7 +93,7 @@ Proposed changes to `architecture.md`:
 
 ## 5. Surveys and answer modes
 
-The editor or admin **must choose** the mode when creating a survey (no default, no preselected option). It is locked at the first answer (`answer_mode_locked_at`); the repository changes it only `WHERE answer_mode_locked_at IS NULL`. The mode is shown on the first page of the survey and stated in the notification email.
+The editor or admin **must choose** the mode when creating a survey (no default, no preselected option). **Decided (maintainers, 08.12.2026): the mode and public/secret stay editable after the first answer.** Collected responses keep how they were gathered (an identified response stays linked to its member, an anonymous one stays anonymous); `answer_mode_locked_at` only records when the first answer arrived. Results and exports must therefore use each response's own linkage, never the survey's current mode. The mode is shown on the first page of the survey and stated in the notification email.
 
 **Anonymous**
 - No login, no cookie, no account involved.
@@ -105,7 +105,7 @@ The editor or admin **must choose** the mode when creating a survey (no default,
 - Results are shown, and exports allowed, only when at least `results.min_group_size` responses exist (proposed 5). No filters or cross-tabulations in v1. No date column in exports.
 
 **Identified**
-- Login is required. Members with a role in the survey (participant or editor) can answer.
+- Login is required. Target: members with a role in the survey (participant or editor) can answer. **Interim (decided 08.12.2026): until invitations and participant roles exist, every signed-in member who has the (secret) link can answer**; the survey form says so.
 - `responses.member_id` (so answers survive deleting an account), status draft or submitted; answers can be resumed and (proposed) edited until the survey closes; save each input field while editing directly.
 - Never listed publicly: a database check requires `answer_mode = 'anonymous' OR is_public = 0`.
 - Answers are personal data, so the notification email says that the answers are linked to the participant.
