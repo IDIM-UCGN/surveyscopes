@@ -216,6 +216,67 @@ test('Members::state: disabled, registered, not registered', function (): void {
     same('not_registered', Members::state(['status' => 'active', 'has_account' => false]), 'not registered');
 });
 
+test('safe_next_path: survey pages and the survey admin pages', function (): void {
+    $slug = str_repeat('a1', 16);
+    same('/en/survey/' . $slug, safe_next_path('/en/survey/' . $slug), 'a survey page');
+    same('/de/survey/my-slug-1', safe_next_path('/de/survey/my-slug-1'), 'slug characters');
+    same(null, safe_next_path('/en/survey/'), 'no slug');
+    same(null, safe_next_path('/en/survey/A1'), 'upper case');
+    same(null, safe_next_path('/en/survey/' . $slug . '?x=1'), 'query');
+    same(null, safe_next_path('/en/survey/' . $slug . '/'), 'trailing slash');
+    same(null, safe_next_path('/en/survey/' . $slug . "\n"), 'trailing newline');
+    same(null, safe_next_path('/en/survey/..%2f'), 'dot segments');
+    same(null, safe_next_path('/en/survey/' . str_repeat('a', 65)), 'too long a slug');
+    same(null, safe_next_path('/fr/survey/' . $slug), 'unsupported language');
+    same(null, safe_next_path('//evil.example/en/survey/' . $slug), 'other host');
+    same(null, safe_next_path('/en/surveys'), 'the list page is not a login target');
+    same('/en/admin/survey-edit?id=12', safe_next_path('/en/admin/survey-edit?id=12'), 'survey-edit with a numeric id');
+    same('/en/admin/survey-delete?id=12', safe_next_path('/en/admin/survey-delete?id=12'), 'survey-delete with a numeric id');
+    same(null, safe_next_path('/en/admin/survey-edit?id=12&locale=de'), 'survey-edit with another parameter');
+    same(null, safe_next_path('/en/admin/survey-edit?id=abc'), 'survey-edit with a non-numeric id');
+    same(null, safe_next_path('/en/admin/survey-add?id=1'), 'survey-add takes no id');
+    same(null, safe_next_path('/en/admin/surveys?id=1'), 'the list takes no id');
+});
+
+test('survey_clean_line and survey_clean_text', function (): void {
+    same('Hello world', survey_clean_line("  Hello \t world \n", 50), 'single line: white space collapsed');
+    same(null, survey_clean_line("  \n ", 50), 'blank is null');
+    same(null, survey_clean_line(null, 50), 'null stays null');
+    same(str_repeat('ä', 10), survey_clean_line(str_repeat('ä', 10), 10), 'exactly the maximum');
+    throws(InvalidArgumentException::class, fn () => survey_clean_line(str_repeat('ä', 11), 10), 'one over the maximum');
+    throws(InvalidArgumentException::class, fn () => survey_clean_line("\xff\xfe", 10), 'invalid UTF-8');
+    same("a\nb\n\nc", survey_clean_text("  a\r\nb\r\n\r\nc ", 50), 'text keeps line breaks, CRLF becomes LF');
+    same('a b', survey_clean_text("a\x07b", 50), 'control characters become spaces');
+    same(null, survey_clean_text("\n \n", 50), 'blank text is null');
+    throws(InvalidArgumentException::class, fn () => survey_clean_text(str_repeat('x', SS_ANSWER_MAX + 1), SS_ANSWER_MAX), 'too long an answer');
+    same(str_repeat('x', SS_ANSWER_MAX), survey_clean_text(str_repeat('x', SS_ANSWER_MAX), SS_ANSWER_MAX), 'the longest answer');
+});
+
+test('survey form token: signed per survey, expires, needs app_key', function (): void {
+    $key = $GLOBALS['ss_config']['app_key'] ?? null;
+    set_config('app_key', str_repeat('k', 40));
+    $token = survey_form_token('slug-one');
+    ok(is_string($token) && preg_match('/\A\d+\.[0-9a-f]{64}\z/', $token) === 1, 'format');
+    same(true, survey_form_verify('slug-one', $token), 'valid for its survey');
+    same(false, survey_form_verify('slug-two', $token), 'not valid for another survey');
+    same(false, survey_form_verify('slug-one', null), 'null');
+    same(false, survey_form_verify('slug-one', ['x']), 'array');
+    same(false, survey_form_verify('slug-one', ''), 'empty');
+    same(false, survey_form_verify('slug-one', 'abc.' . str_repeat('0', 64)), 'garbage');
+    [$expires, $mac] = explode('.', (string) $token);
+    same(false, survey_form_verify('slug-one', ($expires + 5) . '.' . $mac), 'a changed expiry time');
+    same(false, survey_form_verify('slug-one', $expires . '.' . strrev($mac)), 'a changed signature');
+    $past = time() - 10;
+    same(false, survey_form_verify('slug-one', $past . '.' . auth_hmac('survey-form', 'slug-one|' . $past)), 'an expired token, even with a correct signature');
+    set_config('app_key', str_repeat('z', 40));
+    same(false, survey_form_verify('slug-one', $token), 'not valid after the key changed');
+    set_config('app_key', 'short');
+    same(null, survey_form_token('slug-one'), 'no token without a usable app_key');
+    same(false, survey_form_verify('slug-one', $token), 'and nothing verifies');
+    set_config('app_key', $key);
+});
+
+
 test('setup_token_age: the later of mtime and ctime counts', function (): void {
     same(0, setup_token_age(100, 100, 100), 'brand new');
     same(50, setup_token_age(100, 100, 150), 'equal times');

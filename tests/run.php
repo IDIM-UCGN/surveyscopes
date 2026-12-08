@@ -9,7 +9,7 @@ declare(strict_types=1);
  *   SS_TEST_DB=1 php tests/run.php                      unit tests + database tests
  *   SS_TEST_DB=1 SS_TEST_HTTP=1 php tests/run.php       ... + HTTP tests (tests/http.php)
  *
- * The database tests EMPTY the members, users, login_attempts, registration_tokens, member_profiles and audit_log tables of
+ * The database tests EMPTY the members, users, login_attempts, registration_tokens, member_profiles, audit_log and survey tables of
  * the configured database. They run only with SS_TEST_DB=1, which must only
  * ever be set for a throw-away test database (as in CI). The HTTP tests start
  * PHP's built-in server on a free port, use the same database, and need an

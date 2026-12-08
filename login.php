@@ -15,8 +15,15 @@ $next = safe_next_path($isPost ? ($_POST['next'] ?? null) : ($_GET['next'] ?? nu
  * page of their own yet, so they get the front page with a notice.
  */
 $landing = static function (array $user) use ($next): string {
+    // Back to the survey that asked for the login: any signed-in member may go there.
+    if ($next !== null && str_contains($next, '/survey/')) {
+        return $next;
+    }
     if (user_is_admin($user)) {
         return $next ?? url('admin');
+    }
+    if (user_can_create_surveys($user)) { // a survey creator who is not an admin: the survey pages only
+        return $next !== null && str_contains($next, '/admin/survey') ? $next : url('admin/surveys');
     }
     flash('notice', 'login.no_admin_access');
     return url();

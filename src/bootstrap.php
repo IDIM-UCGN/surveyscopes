@@ -56,6 +56,9 @@ require __DIR__ . '/repositories/PasswordResets.php';
 require __DIR__ . '/repositories/RegistrationTokens.php';
 require __DIR__ . '/repositories/Settings.php';
 require __DIR__ . '/repositories/Pages.php';
+require __DIR__ . '/repositories/Surveys.php';
+require __DIR__ . '/repositories/Questions.php';
+require __DIR__ . '/repositories/Responses.php';
 require __DIR__ . '/auth.php'; // no session here: only login and account pages start one
 require __DIR__ . '/csrf.php';
 require __DIR__ . '/mail.php';
@@ -63,6 +66,7 @@ require __DIR__ . '/account.php';
 require __DIR__ . '/site.php';
 require __DIR__ . '/registration.php';
 require __DIR__ . '/audit.php';
+require __DIR__ . '/surveys.php';
 
 $GLOBALS['ss_config'] = load_config(SS_ROOT . '/config');
 date_default_timezone_set((string) config('timezone', 'UTC'));

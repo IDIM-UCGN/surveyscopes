@@ -3,7 +3,140 @@
 declare(strict_types=1);
 
 require __DIR__ . '/src/bootstrap.php';
-page('survey');
 
-// Survey module not implemented yet.
-not_found();
+// /<lang>/survey/<slug>: the slug is a long random string (public and secret links alike).
+$slug = is_string($_GET['slug'] ?? null) && preg_match('/\A[a-z0-9-]{1,64}\z/', (string) $_GET['slug']) === 1 ? (string) $_GET['slug'] : null;
+page($slug !== null ? 'survey/' . $slug : 'survey');
+$survey = $slug !== null && db_configured() ? Surveys::findBySlug($slug) : null;
+if ($survey === null) {
+    not_found();
+}
+
+$identified = $survey['answer_mode'] === 'identified';
+$secret = !$survey['is_public'];
+$open = $survey['status'] === 'open';
+$self = url('survey/' . $slug);
+
+// Secret-link surveys must not leak their address to other sites or to search engines.
+// (Apache's own Referrer-Policy header may replace the header below; the page also carries a <meta> tag.)
+if ($secret) {
+    header('Referrer-Policy: no-referrer');
+}
+$page = [
+    'noIndex' => $secret || !$open,
+    'noFollow' => $secret || !$open,
+    'noReferrer' => $secret,
+    'survey' => $survey,
+];
+
+if (!$open) {
+    render('survey', $page + ['pageTitle' => tr('survey.unavailable_title'), 'state' => 'unavailable']);
+    exit;
+}
+
+// An identified survey needs a signed-in member; any member may answer. After the login the
+// member comes back here (see safe_next_path()).
+$user = null;
+if ($identified) {
+    $user = current_user();
+    if ($user === null) {
+        header('Cache-Control: no-store');
+        header('Location: ' . url('login') . '?next=' . rawurlencode($self), true, 302);
+        exit;
+    }
+}
+
+$translations = Surveys::translations($survey['id']);
+$locale = survey_display_locale($survey, $translations, lang());
+$text = $translations[$locale] ?? ['title' => '', 'description' => ''];
+$questions = Questions::listForSurvey($survey['id']);
+$prompt = static fn (array $q): string => (string) ($q['prompts'][$locale] ?? $q['prompts'][$survey['default_locale']] ?? '');
+$page += [
+    'pageTitle' => $text['title'],
+    'pageDescription' => $text['description'],
+    'text' => $text,
+    'questions' => array_map(static fn (array $q): array => $q + ['prompt' => $prompt($q)], $questions),
+    'fallbackLocale' => $locale !== lang() ? $locale : null,
+    'identified' => $identified,
+    'action' => $self,
+    'values' => [],
+    'error' => null,
+];
+// One response per member in an identified survey: a second visit gets a neutral message.
+$already = $identified && Responses::hasResponded($survey['id'], (int) $user['member_id']);
+$renderAlready = static function () use ($page): never {
+    header('Cache-Control: no-store');
+    render('survey', array_replace($page, ['pageTitle' => tr('survey.already_title'), 'state' => 'already', 'noIndex' => true, 'noFollow' => true]));
+    exit;
+};
+// Anonymous visitors get no cookie, so their form carries a signed token instead of the session CSRF token.
+$formToken = $identified ? null : survey_form_token($slug);
+if (!$identified && $formToken === null) {
+    app_log('survey: app_key missing or too short, anonymous surveys are unavailable');
+    render('survey', array_replace($page, ['pageTitle' => tr('survey.unavailable_title'), 'state' => 'unavailable']));
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    $validToken = $identified ? csrf_verify() : survey_form_verify($slug, $_POST['_form'] ?? null);
+    if (!$validToken) {
+        header('Cache-Control: no-store');
+        render('400', ['pageTitle' => tr('400.title'), 'noIndex' => true, 'noFollow' => true], 400);
+        exit;
+    }
+    if ($already) {
+        $renderAlready();
+    }
+    if (!$identified && survey_submission_throttled()) {
+        header('Cache-Control: no-store');
+        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => 'survey.throttled']), 429);
+        exit;
+    }
+
+    $given = is_array($_POST['q'] ?? null) ? $_POST['q'] : [];
+    $answers = [];
+    $values = [];
+    $error = null;
+    foreach ($questions as $q) {
+        $raw = $given[(string) $q['id']] ?? '';
+        $raw = is_string($raw) ? $raw : '';
+        $values[$q['id']] = mb_substr($raw, 0, SS_ANSWER_MAX + 1, 'UTF-8');
+        try {
+            $clean = survey_clean_text($raw, SS_ANSWER_MAX);
+        } catch (InvalidArgumentException) {
+            $error = 'survey.invalid_answer';
+            continue;
+        }
+        if ($clean === null && $q['required']) {
+            $error ??= 'survey.required_missing';
+        }
+        if ($clean !== null) {
+            $answers[$q['id']] = $clean;
+        }
+    }
+    if ($error !== null) {
+        // Shown again with what was typed (no redirect: visitors of anonymous surveys have no session to carry it).
+        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => $error, 'values' => $values]), 422);
+        exit;
+    }
+
+    $id = Responses::submit($survey['id'], $identified ? (int) $user['member_id'] : null, $locale, $answers);
+    if ($id === null && $identified && Responses::hasResponded($survey['id'], (int) $user['member_id'])) {
+        $renderAlready(); // a parallel request of the same member was faster
+    }
+    if ($id === null) { // closed or changed meanwhile
+        render('survey', array_replace($page, ['pageTitle' => tr('survey.unavailable_title'), 'state' => 'unavailable']));
+        exit;
+    }
+    header('Location: ' . $self . '?thanks=1', true, 303);
+    exit;
+}
+
+if ($already && !isset($_GET['thanks'])) {
+    $renderAlready();
+}
+if (isset($_GET['thanks'])) {
+    render('survey', array_replace($page, ['pageTitle' => tr('survey.thanks_title'), 'state' => 'thanks', 'noIndex' => true, 'noFollow' => true]));
+    exit;
+}
+render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken]));

@@ -12,6 +12,7 @@ require __DIR__ . '/partials/head.php';
 
 $current = current_page();
 $isAdmin = user_is_admin($headerUser ?? null);
+$isCreator = user_can_create_surveys($headerUser ?? null);
 $navItem = static function (string $page, string $label, string $icon, array $activeFor, ?string $badge = null) use ($current): string {
     $active = in_array($current, $activeFor, true);
     return '<a class="side-link' . ($active ? ' active' : '') . '" href="' . e(url($page)) . '"' . ($active ? ' aria-current="page"' : '') . '>'
@@ -33,6 +34,12 @@ $pending = $isAdmin && db_configured() ? Members::countPendingAdmins() : 0;
             <div class="side-group"><?= t('admin.nav.manage') ?></div>
             <?= $navItem('admin/members', 'members.title', $svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/>'), ['admin/members', 'admin/member', 'admin/member-add', 'admin/member-delete'], $pending > 0 ? (string) $pending : null) ?>
             <?= $navItem('admin/settings', 'admin.nav.website', $svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'), ['admin/settings', 'admin/pages']) ?>
+<?php endif; ?>
+<?php if ($isCreator): ?>
+<?php if (!$isAdmin): ?>
+            <div class="side-group"><?= t('admin.nav.manage') ?></div>
+<?php endif; ?>
+            <?= $navItem('admin/surveys', 'admin.nav.surveys', $svg('<path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1z"/><rect x="5" y="6" width="14" height="15" rx="2"/><path d="M9 12h6M9 16h4"/>'), ['admin/surveys', 'admin/survey-add', 'admin/survey-edit', 'admin/survey-delete']) ?>
 <?php endif; ?>
             <div class="side-group"><?= t('admin.nav.account') ?></div>
             <?= $navItem('password-change', 'change.title', $svg('<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'), ['password-change']) ?>

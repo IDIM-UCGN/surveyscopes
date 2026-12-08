@@ -27,6 +27,7 @@ const SS_AUTH_DEFAULTS = [
     'max_attempts_register' => 5,
     'max_attempts_register_ip' => 30,
     'register_link_hours' => 24,
+    'max_attempts_survey_ip' => 20,
 ];
 
 const SS_EMAIL_MAX_BYTES = 254;
@@ -270,6 +271,35 @@ function user_can_create_surveys(?array $user): bool
  */
 function require_admin(): array
 {
+    $user = require_signed_in_member();
+    if (!user_is_admin($user)) {
+        header('Cache-Control: no-store');
+        render('403', ['pageTitle' => tr('403.title'), 'noIndex' => true, 'noFollow' => true], 403);
+        exit;
+    }
+    return $user;
+}
+
+/**
+ * Guard for the survey pages of the signed-in area: like require_admin(), but
+ * also open to members with the create_surveys_allowed flag
+ * (user_can_create_surveys()). What such a member may do with a given survey is
+ * decided separately by survey_can_edit().
+ */
+function require_survey_creator(): array
+{
+    $user = require_signed_in_member();
+    if (!user_can_create_surveys($user)) {
+        header('Cache-Control: no-store');
+        render('403', ['pageTitle' => tr('403.title'), 'noIndex' => true, 'noFollow' => true], 403);
+        exit;
+    }
+    return $user;
+}
+
+/** The signed-in member; not logged in → 302 to the login page (with next). */
+function require_signed_in_member(): array
+{
     $user = current_user();
     if ($user === null) {
         header('Cache-Control: no-store'); // also when no session was started
@@ -281,27 +311,27 @@ function require_admin(): array
         header('Location: ' . url('login') . '?next=' . rawurlencode($next), true, 302);
         exit;
     }
-    if (!user_is_admin($user)) {
-        header('Cache-Control: no-store');
-        render('403', ['pageTitle' => tr('403.title'), 'noIndex' => true, 'noFollow' => true], 403);
-        exit;
-    }
     return $user;
 }
 
 /**
- * A "next" value from a request, accepted only if it is a local admin URL
- * of a supported language: /<lang>/admin or /<lang>/admin/<page>. The one
- * query string allowed is "?id=<number>" on the member page and the
- * member delete page (they need it); any other query gives null. Everything else (other hosts,
- * "//host", backslashes, control characters, a trailing newline) gives null. "\z" is used because "$" would accept a trailing "\n".
+ * A "next" value from a request, accepted only if it is a local URL of a
+ * supported language: an admin page (/<lang>/admin or /<lang>/admin/<page>) or a
+ * survey page (/<lang>/survey/<slug>, for surveys that need a login). The only
+ * query string allowed is "?id=<number>" on the member and survey detail pages
+ * (member, member-delete, survey-edit, survey-delete); any other query gives null.
+ * Everything else (other hosts, "//host", backslashes, control characters, a
+ * trailing newline) gives null. "\z" is used because "$" would accept a trailing "\n".
  */
 function safe_next_path(mixed $next): ?string
 {
     if (!is_string($next) || strlen($next) > 200) {
         return null;
     }
-    if (preg_match('#^/([a-z]{2})/admin(?:/[a-z0-9-]+|/member(?:-delete)?\?id=[1-9][0-9]{0,9})?\z#', $next, $m) !== 1) {
+    // admin pages (the member and survey detail pages carry ?id=<number>), or a survey page /<lang>/survey/<slug>
+    $admin = '/admin(?:/[a-z0-9-]+|/(?:member(?:-delete)?|survey-(?:edit|delete))\?id=[1-9][0-9]{0,9})?';
+    $survey = '/survey/[a-z0-9-]{1,64}';
+    if (preg_match('#^/([a-z]{2})(?:' . $admin . '|' . $survey . ')\z#', $next, $m) !== 1) {
         return null;
     }
     return in_array($m[1], locales(), true) ? $next : null;
