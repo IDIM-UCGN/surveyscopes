@@ -24,7 +24,7 @@ test('Members: create, read, flags and display name', function (): void {
     same(false, $m['is_admin'], 'is_admin');
     same(true, $m['create_surveys_allowed'], 'create_surveys_allowed');
     same('active', $m['status'], 'status');
-    same(null, $m['claimed_at'], 'no account yet');
+    same(null, Users::findByEmail('creator@example.org'), 'no account yet');
 
     Members::setCreateSurveysAllowed($id, false);
     Members::setDisplayName($id, '   ');
@@ -51,7 +51,7 @@ test('provision_admin', function (): void {
     same(null, $r['warning'], 'no warning with app_key');
     $m = Members::findByEmail('admin1@example.org');
     same(true, $m['is_admin'], 'admin flag');
-    ok($m['claimed_at'] !== null, 'claimed_at set');
+    ok(Users::findByEmail('admin1@example.org') !== null, 'account created');
 
     throws(AdminExistsException::class, fn () => provision_admin('admin1@example.org', SS_TEST_PASSWORD, false), 'existing address without --update');
     throws(InvalidArgumentException::class, fn () => provision_admin('admin9@example.org', 'short', false), 'short password');
@@ -116,8 +116,7 @@ test('login, current user and logout', function (): void {
 
 test('creator flag reaches the logged-in user', function (): void {
     $id = Members::create('editor@example.org', false, null, 'Eda Editor', true);
-    Users::create($id, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($id);
+    test_account_for($id, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
     same('ok', attempt_login('editor@example.org', SS_TEST_PASSWORD), 'login');
     $user = current_user();
     same('Eda Editor', $user['display_name'] ?? null, 'display name');
@@ -175,7 +174,7 @@ test('provision_admin: beforeCommit runs before the commit and can roll everythi
 
     // A failing hook during recovery leaves the existing account untouched.
     $id = Members::create('hook3@example.org', false, null);
-    Users::create($id, password_hash('old password 123', PASSWORD_DEFAULT));
+    test_account_for($id, password_hash('old password 123', PASSWORD_DEFAULT));
     throws(SetupTokenException::class, fn () => provision_admin('hook3@example.org', SS_TEST_PASSWORD, true, null, $fail), 'hook failure during recovery');
     same(false, Members::findByEmail('hook3@example.org')['is_admin'], 'recovery rolled back: still not admin');
     ok(password_verify('old password 123', (string) Users::findByEmail('hook3@example.org')['password_hash']), 'recovery rolled back: old password kept');
@@ -206,7 +205,7 @@ test('setup_run: token, validation, single use, recovery', function (): void {
     ok(!is_file($path), 'token file deleted');
     $m = Members::findByEmail('setup1@example.org');
     same(true, $m['is_admin'] ?? null, 'admin flag');
-    ok(($m['claimed_at'] ?? null) !== null, 'claimed_at set');
+    ok(Users::findByEmail('setup1@example.org') !== null, 'account created');
     same('failed', setup_run($token, 'setup2@example.org', $pw, $pw, $path), 'the token cannot be used twice');
     same(null, Members::findByEmail('setup2@example.org'), 'no second account');
     same('ok', attempt_login('setup1@example.org', $pw), 'the new admin can log in');
@@ -214,8 +213,7 @@ test('setup_run: token, validation, single use, recovery', function (): void {
 
     // Recovery: an existing, disabled member with an account becomes an active admin with the new password.
     $id = Members::create('setup3@example.org', false, null);
-    Users::create($id, password_hash('old password 123', PASSWORD_DEFAULT));
-    Members::markClaimed($id);
+    test_account_for($id, password_hash('old password 123', PASSWORD_DEFAULT));
     Members::setStatus($id, 'disabled');
     $write();
     same('done', setup_run($token, 'setup3@example.org', $pw, $pw, $path), 'recovery of an existing address');
@@ -281,8 +279,7 @@ test('setup_run: unwritable data directory (not on Windows or as root)', functio
 function test_account(string $email, bool $admin = false): int
 {
     $memberId = Members::create($email, $admin, null);
-    $userId = Users::create($memberId, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($memberId);
+    $userId = test_account_for($memberId, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
     return $userId;
 }
 
@@ -703,12 +700,10 @@ test('registration: checking a link does not use it up; unknown, expired and use
     same(null, registration_check_token(str_repeat('0', 64)), 'wrong token');
     db()->exec("UPDATE registration_tokens SET expires_at = '2000-01-01 00:00:00'");
     same(null, registration_check_token((string) $token), 'expired');
-    db()->exec("UPDATE registration_tokens SET expires_at = '2999-01-01 00:00:00', used_at = '2000-01-01 00:00:00'");
-    same(null, registration_check_token((string) $token), 'used');
     reg_cleanup($dir);
 });
 
-test('registration: completing creates a member without flags and the account', function (): void {
+test('registration: completing creates the account (address and name), no member, and deletes the link', function (): void {
     $dir = reg_setup();
     registration_request('Fresh Person', 'fresh@example.org', 'en');
     [$token] = test_take_register_mail($dir);
@@ -722,14 +717,11 @@ test('registration: completing creates a member without flags and the account', 
     ok(registration_check_token((string) $token) !== null, 'and the link stays usable');
 
     same('done', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'done');
-    $m = Members::findByEmail('fresh@example.org');
-    ok($m !== null, 'member created');
-    same('Fresh Person', $m['display_name'] ?? null, 'with the entered name');
-    same([false, false, 'active'], [$m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null, $m['status'] ?? null], 'no flags, default status');
-    ok(($m['claimed_at'] ?? null) !== null, 'claimed_at set');
-    ok(is_array($m) && array_key_exists('created_by', $m) && $m['created_by'] === null, 'created_by empty');
+    same(null, Members::findByEmail('fresh@example.org'), 'no member is created');
     $user = Users::findByEmail('fresh@example.org');
     ok($user !== null && password_verify(SS_TEST_PASSWORD, (string) $user['password_hash']), 'account with the chosen password');
+    same(['fresh@example.org', 'Fresh Person', null, false, false, 'active'], [$user['email'], $user['display_name'], $user['member_id'], $user['is_admin'], $user['create_surveys_allowed'], $user['status']], 'address, name, no member, no rights');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM registration_tokens')->fetchColumn(), 'the used link is deleted, not kept');
     same(null, registration_check_token((string) $token), 'the link is used up');
     same('invalid_link', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'the link works once');
     same('ok', attempt_login('fresh@example.org', SS_TEST_PASSWORD), 'the new account can sign in');
@@ -737,7 +729,7 @@ test('registration: completing creates a member without flags and the account', 
     reg_cleanup($dir);
 });
 
-test('registration: claiming an existing member keeps its flags', function (): void {
+test('registration: an address that is a member becomes that member by address, nothing on the member changes', function (): void {
     $dir = reg_setup();
     $admin = Members::create('pending.admin@example.org', true, null, 'Pat Pending', true);
     registration_request('Someone Else', 'Pending.Admin@example.org', 'en');
@@ -746,8 +738,8 @@ test('registration: claiming an existing member keeps its flags', function (): v
     $m = Members::findByEmail('pending.admin@example.org');
     same($admin, $m['id'] ?? null, 'the same member row');
     same([true, true, 'active', 'Pat Pending'], [$m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null, $m['status'] ?? null, $m['display_name'] ?? null], 'admin flag, survey permission, status and the existing name are kept');
-    ok(($m['claimed_at'] ?? null) !== null, 'claimed_at set');
-    ok(Users::findByEmail('pending.admin@example.org') !== null, 'account created');
+    $u = Users::findByEmail('pending.admin@example.org');
+    same([$admin, true, true, 'Pat Pending'], [$u['member_id'] ?? null, $u['is_admin'] ?? null, $u['create_surveys_allowed'] ?? null, $u['display_name'] ?? null], 'the account is that member: found by address, with its rights and name');
 
     // a member without a name gets the entered one
     $plain = Members::create('nameless@example.org', false, null);
@@ -755,7 +747,8 @@ test('registration: claiming an existing member keeps its flags', function (): v
     [$token2] = test_take_register_mail($dir);
     same('done', registration_complete((int) registration_check_token((string) $token2)['id'], SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'done');
     $n = Members::findByEmail('nameless@example.org');
-    same([$plain, 'Nora Nameless', false], [$n['id'] ?? null, $n['display_name'] ?? null, $n['is_admin'] ?? null], 'name added, no flags added');
+    same([$plain, null, false], [$n['id'] ?? null, $n['display_name'] ?? null, $n['is_admin'] ?? null], 'the member row is not changed (no name added, no flags added)');
+    same([$plain, 'Nora Nameless'], [Users::findByEmail('nameless@example.org')['member_id'] ?? null, Users::findByEmail('nameless@example.org')['display_name'] ?? null], 'the account shows the name entered at registration');
     reg_cleanup($dir);
 });
 
@@ -765,8 +758,7 @@ test('registration: an account that appeared, or a member disabled, after the ma
     [$token] = test_take_register_mail($dir);
     $id = (int) registration_check_token((string) $token)['id'];
     $memberId = Members::create('late@example.org', false, null);
-    Users::create($memberId, password_hash('other password 1', PASSWORD_DEFAULT));
-    Members::markClaimed($memberId);
+    test_account_for($memberId, password_hash('other password 1', PASSWORD_DEFAULT));
     same('invalid_link', registration_complete($id, SS_TEST_PASSWORD, SS_TEST_PASSWORD), 'existing account');
     ok(password_verify('other password 1', (string) Users::findByEmail('late@example.org')['password_hash']), 'its password is unchanged');
     same(null, registration_check_token((string) $token), 'the link is used up');
@@ -824,8 +816,7 @@ test('migration 0005: member_profiles and audit_log', function (): void {
 test('Members: findById and the registered / not registered state', function (): void {
     $plain = Members::create('byid-plain@example.org', false, null, 'Plain Person');
     $acct = Members::create('byid-acct@example.org', true, null);
-    Users::create($acct, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($acct);
+    test_account_for($acct, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
     $m = Members::findById($plain);
     same('byid-plain@example.org', $m['email'], 'found');
     same(false, $m['has_account'], 'no account');
@@ -890,31 +881,28 @@ test('Members::listAll and countAll: paging, search, literal wildcards', functio
     same('disabled', Members::listAll('pgtest002', 1)[0]['state'], 'disabled member');
 });
 
-test('Members::deleteUnclaimed: only members who never registered', function (): void {
+test('Members::deleteWithoutAccount: only members nobody has signed up as', function (): void {
     $free = Members::create('del-free@example.org', true, null); // a pending admin
     MemberProfiles::upsert($free, ['city' => 'Köln']);
-    same(true, Members::deleteUnclaimed($free), 'an unclaimed member is deleted');
+    same(true, Members::deleteWithoutAccount($free), 'an unclaimed member is deleted');
     same(null, Members::findById($free), 'gone');
     same(null, MemberProfiles::find($free), 'with the profile');
     same(0, (int) db()->query('SELECT COUNT(*) FROM member_profiles WHERE member_id = ' . $free)->fetchColumn(), 'no profile row left');
-    same(false, Members::deleteUnclaimed($free), 'deleting again returns false');
-    same(false, Members::deleteUnclaimed(2147483647), 'an unknown id returns false');
+    same(false, Members::deleteWithoutAccount($free), 'deleting again returns false');
+    same(false, Members::deleteWithoutAccount(2147483647), 'an unknown id returns false');
 
     $claimed = Members::create('del-claimed@example.org', false, null);
-    Users::create($claimed, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($claimed);
-    same(false, Members::deleteUnclaimed($claimed), 'a claimed member is refused (returns false, no exception)');
+    test_account_for($claimed, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
+    same(false, Members::deleteWithoutAccount($claimed), 'a claimed member is refused (returns false, no exception)');
     ok(Members::findById($claimed) !== null, 'still there');
     ok(Users::findByEmail('del-claimed@example.org') !== null, 'with its account');
 
-    $marked = Members::create('del-marked@example.org', false, null);
-    Members::markClaimed($marked); // claimed_at set although no users row
-    same(false, Members::deleteUnclaimed($marked), 'claimed_at alone is enough to refuse');
-
-    $withUser = Members::create('del-user@example.org', false, null);
-    Users::create($withUser, password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT)); // users row but claimed_at NULL
-    same(false, Members::deleteUnclaimed($withUser), 'an account row alone is enough to refuse');
-    ok(Members::findById($withUser) !== null, 'still there');
+    // an account that existed before the member was added counts too (found by address, no link)
+    Users::create('del-early@example.org', 'Early', password_hash(SS_TEST_PASSWORD, PASSWORD_DEFAULT));
+    $early = Members::create('del-early@example.org', false, null);
+    same(false, Members::deleteWithoutAccount($early), 'an account that was there first is enough to refuse');
+    ok(Members::findById($early) !== null, 'still there');
+    same(true, Members::findById($early)['has_account'], 'and the member shows as registered');
 });
 
 test('Members::create sets the flags and the creator at creation time', function (): void {
@@ -922,7 +910,6 @@ test('Members::create sets the flags and the creator at creation time', function
     $id = Members::create('flags@example.org', true, $admin, 'Flag Person', true);
     $m = Members::findById($id);
     same([true, true, $admin, 'Flag Person'], [$m['is_admin'], $m['create_surveys_allowed'], $m['created_by'], $m['display_name']], 'flags, creator and name');
-    same(null, $m['claimed_at'], 'not claimed');
 });
 
 test('MemberProfiles: find, upsert, partial updates', function (): void {
@@ -1040,8 +1027,8 @@ test('audit: entries survive the deletion of the actor and of the target', funct
     $actor = Members::create('audit-gone-actor@example.org', false, null);
     $target = Members::create('audit-gone-target@example.org', false, null);
     audit_member_created($actor, $target, false, false);
-    ok(Members::deleteUnclaimed($target), 'target deleted');
-    ok(Members::deleteUnclaimed($actor), 'actor deleted');
+    ok(Members::deleteWithoutAccount($target), 'target deleted');
+    ok(Members::deleteWithoutAccount($actor), 'actor deleted');
     $rows = AuditLog::recent(10);
     same(1, count($rows), 'the entry is still there');
     same([null, $target], [$rows[0]['actor_member_id'], $rows[0]['target_id']], 'actor becomes NULL, the target id stays');
@@ -1100,7 +1087,7 @@ test('migration 0006: surveys tables exist; constraints hold on both database en
         'INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     )->execute([$sid, $anon, $member, 'en', $status, gmdate('Y-m-d')]);
     throws(PDOException::class, fn () => $insertResponse(str_repeat('a', 32), $owner), 'CHECK: a response is anonymous or identified, never both');
-    throws(PDOException::class, fn () => $insertResponse(null, null, 'maybe'), 'CHECK: response status');
+    throws(PDOException::class, fn () => $insertResponse(str_repeat('c', 32), null, 'maybe'), 'CHECK: response status');
     $insertResponse(null, $owner, 'draft');
     $insertResponse(str_repeat('b', 32), null);
     throws(PDOException::class, fn () => $insertResponse(str_repeat('b', 32), null), 'anon_id is unique');
@@ -1209,7 +1196,7 @@ test('Questions: order, prompts per locale, update, delete; a question with answ
     Questions::deletePrompt($q2, 'de');
     same(['en' => 'Second'], Questions::listForSurvey($sid)[0]['prompts'], 'prompt removed');
 
-    Responses::submit($sid, null, 'en', [$q1 => 'an answer']);
+    Responses::submit($sid, null, null, 'en', [$q1 => 'an answer']);
     same(false, Questions::delete($q1, $sid), 'a question with answers is refused');
     same(true, Questions::delete($q2, $sid), 'an unanswered question is deleted');
     same(1, Questions::count($sid), 'one left');
@@ -1221,13 +1208,15 @@ test('Questions: order, prompts per locale, update, delete; a question with answ
 test('Responses::submit: identity must fit the mode, only open surveys, first response time is recorded', function (): void {
     [$anon, [$qa, $qb]] = survey_test_open('anonymous', true, 2);
     $member = survey_test_owner('survey-answerer@example.org');
+    $uid = test_account_for($member, 'x');
     same(null, Surveys::find($anon)['answer_mode_locked_at'], 'no first-response time before the first answer');
 
-    same(null, Responses::submit($anon, $member, 'en', [$qa => 'x']), 'a member id on an anonymous survey is refused');
+    same(null, Responses::submit($anon, $uid, $member, 'en', [$qa => 'x']), 'a signed-in user on an anonymous survey is refused');
+    same(null, Responses::submit($anon, null, $member, 'en', [$qa => 'x']), 'and so is a member id without a user');
     same(0, Responses::count($anon), 'nothing stored');
     same(null, Surveys::find($anon)['answer_mode_locked_at'], 'a refused response records nothing');
 
-    $id = Responses::submit($anon, null, 'en', [$qa => "line 1\nline 2", $qb => '', 999999 => 'foreign question']);
+    $id = Responses::submit($anon, null, null, 'en', [$qa => "line 1\nline 2", $qb => '', 999999 => 'foreign question']);
     ok($id !== null, 'anonymous response stored');
     $r = Responses::find($id);
     same([null, 'submitted', 'en', gmdate('Y-m-d')], [$r['member_id'], $r['status'], $r['locale'], $r['created_at']], 'no member, submitted, locale, date only');
@@ -1235,7 +1224,7 @@ test('Responses::submit: identity must fit the mode, only open surveys, first re
     same([$qa => "line 1\nline 2"], $r['answers'], 'only the answered question of this survey is stored');
     ok(Surveys::find($anon)['answer_mode_locked_at'] !== null, 'the first response records its time');
     $lockedAt = Surveys::find($anon)['answer_mode_locked_at'];
-    Responses::submit($anon, null, 'en', [$qa => 'second']);
+    Responses::submit($anon, null, null, 'en', [$qa => 'second']);
     same($lockedAt, Surveys::find($anon)['answer_mode_locked_at'], 'a later response does not move that time');
     same(2, Responses::count($anon), 'two responses');
     $ids = db()->query("SELECT anon_id FROM responses WHERE survey_id = $anon")->fetchAll(PDO::FETCH_COLUMN);
@@ -1255,18 +1244,19 @@ test('Responses::submit: identity must fit the mode, only open surveys, first re
     same(['anonymous', true], [Surveys::find($anon)['answer_mode'], Surveys::find($anon)['is_public']], 'and back');
 
     [$ident, [$qi]] = survey_test_open('identified', false, 1);
-    same(null, Responses::submit($ident, null, 'en', [$qi => 'x']), 'no member on an identified survey is refused');
-    $iid = Responses::submit($ident, $member, 'de', [$qi => 'mine']);
+    same(null, Responses::submit($ident, null, null, 'en', [$qi => 'x']), 'nobody on an identified survey is refused');
+    same(null, Responses::submit($ident, null, $member, 'en', [$qi => 'x']), 'a member id without a user is refused');
+    $iid = Responses::submit($ident, $uid, $member, 'de', [$qi => 'mine']);
     $ir = Responses::find($iid);
-    same([$member, null, 'de', gmdate('Y-m-d')], [$ir['member_id'], $ir['anon_id'], $ir['locale'], $ir['created_at']], 'identified: member, no anon id, date only');
+    same([$member, null, null, 'de', gmdate('Y-m-d')], [$ir['member_id'], $ir['user_id'], $ir['anon_id'], $ir['locale'], $ir['created_at']], 'identified as a member: member_id only, no user_id, no anon id, date only');
 
     [$draft, [$qd]] = survey_test_open();
     Surveys::setStatus($draft, 'draft');
-    same(null, Responses::submit($draft, null, 'en', [$qd => 'x']), 'a draft survey takes no response');
+    same(null, Responses::submit($draft, null, null, 'en', [$qd => 'x']), 'a draft survey takes no response');
     Surveys::setStatus($draft, 'closed');
-    same(null, Responses::submit($draft, null, 'en', [$qd => 'x']), 'a closed survey takes none');
+    same(null, Responses::submit($draft, null, null, 'en', [$qd => 'x']), 'a closed survey takes none');
     same(0, Responses::count($draft), 'nothing stored');
-    same(null, Responses::submit(2147483647, null, 'en', []), 'unknown survey');
+    same(null, Responses::submit(2147483647, null, null, 'en', []), 'unknown survey');
     same(false, db()->inTransaction(), 'no open transaction left behind');
 });
 
@@ -1275,15 +1265,17 @@ test('one response per member and survey: the unique key behaves the same on MyS
     $other = Members::create('once2@example.org', false, null);
     [$ident, [$q]] = survey_test_open('identified', false, 1);
     [$ident2, [$q2]] = survey_test_open('identified', false, 1);
-    same(false, Responses::hasResponded($ident, $member), 'not answered yet');
-    ok(Responses::submit($ident, $member, 'en', [$q => 'first']) !== null, 'the first response is stored');
-    same(true, Responses::hasResponded($ident, $member), 'now answered');
-    same(false, Responses::hasResponded($ident, $other), 'another member has not');
-    same(null, Responses::submit($ident, $member, 'en', [$q => 'second']), 'a second response of the same member is refused');
+    $uid = test_account_for($member, 'x');
+    $uid2 = test_account_for($other, 'x');
+    same(false, Responses::hasResponded($ident, $uid, $member), 'not answered yet');
+    ok(Responses::submit($ident, $uid, $member, 'en', [$q => 'first']) !== null, 'the first response is stored');
+    same(true, Responses::hasResponded($ident, $uid, $member), 'now answered');
+    same(false, Responses::hasResponded($ident, $uid2, $other), 'another member has not');
+    same(null, Responses::submit($ident, $uid, $member, 'en', [$q => 'second']), 'a second response of the same member is refused');
     same(1, Responses::count($ident), 'only one stored');
     same(false, db()->inTransaction(), 'no open transaction left behind');
-    ok(Responses::submit($ident, $other, 'en', [$q => 'mine']) !== null, 'another member may answer');
-    ok(Responses::submit($ident2, $member, 'en', [$q2 => 'other survey']) !== null, 'the same member may answer another survey');
+    ok(Responses::submit($ident, $uid2, $other, 'en', [$q => 'mine']) !== null, 'another member may answer');
+    ok(Responses::submit($ident2, $uid, $member, 'en', [$q2 => 'other survey']) !== null, 'the same member may answer another survey');
 
     // the database itself refuses a duplicate, even past the application check
     $insert = db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, NULL, ?, 'en', 'submitted', ?)");
@@ -1292,7 +1284,7 @@ test('one response per member and survey: the unique key behaves the same on MyS
     // NULL member ids (anonymous responses) do not collide: that is why no partial index is needed
     [$anon, [$qa]] = survey_test_open('anonymous', true, 1);
     foreach ([1, 2, 3] as $n) {
-        ok(Responses::submit($anon, null, 'en', [$qa => 'a' . $n]) !== null, 'anonymous response ' . $n);
+        ok(Responses::submit($anon, null, null, 'en', [$qa => 'a' . $n]) !== null, 'anonymous response ' . $n);
     }
     same(3, Responses::count($anon), 'any number of anonymous responses');
     $idx = db()->prepare("SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'responses' AND INDEX_NAME = 'uq_responses_member' AND SEQ_IN_INDEX = 1");
@@ -1306,7 +1298,7 @@ test('one response per member and survey: the unique key behaves the same on MyS
     } catch (PDOException $e) {
         $caught = $e;
     }
-    ok($caught !== null && Responses::isDuplicateMember($caught), 'the real duplicate error of this engine is recognised');
+    ok($caught !== null && Responses::isDuplicateRespondent($caught), 'the real duplicate error of this engine is recognised');
     $dupAnon = db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, ?, NULL, 'en', 'submitted', ?)");
     $dupAnon->execute([$anon, str_repeat('a', 32), gmdate('Y-m-d')]);
     $other = null;
@@ -1315,21 +1307,21 @@ test('one response per member and survey: the unique key behaves the same on MyS
     } catch (PDOException $e) {
         $other = $e;
     }
-    ok($other !== null && !Responses::isDuplicateMember($other), 'a duplicate on another key is not mistaken for it');
+    ok($other !== null && !Responses::isDuplicateRespondent($other), 'a duplicate on another key is not mistaken for it');
     $fk = null;
     try {
-        db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (2147483647, NULL, NULL, 'en', 'submitted', ?)")->execute([gmdate('Y-m-d')]);
+        db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (2147483647, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', NULL, 'en', 'submitted', ?)")->execute([gmdate('Y-m-d')]);
     } catch (PDOException $e) {
         $fk = $e;
     }
-    ok($fk !== null && !Responses::isDuplicateMember($fk), 'a foreign key error is not mistaken for it');
+    ok($fk !== null && !Responses::isDuplicateRespondent($fk), 'a foreign key error is not mistaken for it');
 });
 
 test('Responses::submit rolls back completely if storing an answer fails', function (): void {
     [$sid, [$q]] = survey_test_open();
     db()->exec('RENAME TABLE answers TO answers_hidden');
     try {
-        throws(PDOException::class, fn () => Responses::submit($sid, null, 'en', [$q => 'x']), 'the failure is reported');
+        throws(PDOException::class, fn () => Responses::submit($sid, null, null, 'en', [$q => 'x']), 'the failure is reported');
     } finally {
         db()->exec('RENAME TABLE answers_hidden TO answers');
     }
@@ -1341,7 +1333,7 @@ test('Responses::submit rolls back completely if storing an answer fails', funct
 test('Surveys::deleteWithoutResponses: refused once responses exist, nothing is cascaded away', function (): void {
     [$sid, [$q]] = survey_test_open();
     Surveys::saveTranslation($sid, 'de', 'Deutsch', null);
-    $keep = Responses::submit($sid, null, 'en', [$q => 'precious']);
+    $keep = Responses::submit($sid, null, null, 'en', [$q => 'precious']);
     same(false, Surveys::deleteWithoutResponses($sid), 'refused (returns false, no exception)');
     ok(Surveys::find($sid) !== null && Responses::find($keep) !== null, 'survey and response are still there');
     same([$q => 'precious'], Responses::find($keep)['answers'], 'and the answer');
@@ -1376,4 +1368,292 @@ test('survey admin pages check survey_can_edit() at every action (call sites)', 
     ok(strpos($edit, 'survey_can_edit(') < strpos($edit, "REQUEST_METHOD'] ?? 'GET') === 'POST'"), 'survey-edit.php checks before it handles any POST');
     $delete = (string) file_get_contents(SS_ROOT . '/admin/survey-delete.php');
     ok(strpos($delete, 'survey_can_edit(') < strpos($delete, 'deleteWithoutResponses('), 'survey-delete.php checks before it deletes');
+});
+
+/* ---------------------------------------------------------------- users independent of members */
+
+/** A users row (no member) created $days ago. */
+function purge_test_user(string $email, float $days): int
+{
+    $id = Users::create($email, 'Person', 'x');
+    db()->prepare('UPDATE users SET created_at = ? WHERE id = ?')->execute([gmdate('Y-m-d H:i:s', (int) (time() - $days * 86400)), $id]);
+    return $id;
+}
+
+function purge_test_clear(): void
+{
+    db()->exec('DELETE FROM answers');
+    db()->exec('DELETE FROM responses');
+    db()->exec('DELETE FROM questions');
+    db()->exec('DELETE FROM surveys');
+    db()->exec('DELETE FROM users');
+    db()->exec('DELETE FROM members');
+}
+
+function purge_test_exists(int $id): bool
+{
+    return (int) db()->query("SELECT COUNT(*) FROM users WHERE id = $id")->fetchColumn() === 1;
+}
+
+test('migration 0008: columns, keys and the exactly-one-identity check', function (): void {
+    purge_test_clear();
+    $cols = db()->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'")->fetchAll(PDO::FETCH_COLUMN);
+    ok(in_array('email', $cols, true) && in_array('name', $cols, true) && !in_array('member_id', $cols, true), 'users: email and name, no member_id');
+    same('0', (string) db()->query("SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'uq_users_email' AND SEQ_IN_INDEX = 1")->fetchColumn(), 'unique email');
+    throws(PDOException::class, function (): void {
+        Users::create('dup@example.org', 'A', 'x');
+        Users::create('DUP@example.org', 'B', 'x');
+    }, 'the same address (any case) cannot be registered twice');
+
+    $member = Members::create('chk-m@example.org', false, null);
+    $uid = Users::create('chk-u@example.org', 'U', 'x');
+    [$s] = survey_test_open('identified', false, 1);
+    $ins = db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, user_id, locale, status, created_at) VALUES (?, ?, ?, ?, 'en', 'submitted', ?)");
+    $d = gmdate('Y-m-d');
+    ok($ins->execute([$s, str_repeat('a', 32), null, null, $d]), 'anonymous row accepted');
+    ok($ins->execute([$s, null, $member, null, $d]), 'member row accepted');
+    ok($ins->execute([$s, null, null, $uid, $d]), 'user row accepted');
+    throws(PDOException::class, fn () => $ins->execute([$s, null, null, null, $d]), 'no identity refused');
+    throws(PDOException::class, fn () => $ins->execute([$s, null, $member, $uid, $d]), 'member and user refused');
+    throws(PDOException::class, fn () => $ins->execute([$s, str_repeat('b', 32), null, $uid, $d]), 'anon and user refused');
+    throws(PDOException::class, fn () => $ins->execute([$s, null, null, $uid, $d]), 'unique (survey_id, user_id)');
+    throws(PDOException::class, fn () => db()->exec("DELETE FROM users WHERE id = $uid"), 'FK RESTRICT: a user with a response cannot be deleted');
+    purge_test_clear();
+});
+
+test('migration 0008: back-fills an old-schema users table and can be re-run', function (): void {
+    purge_test_clear();
+    $m = Members::create('legacy@example.org', false, null, 'Legacy Name');
+    // put the table back into its pre-0008 shape (data included), then forget the migration
+    db()->exec('ALTER TABLE users MODIFY email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
+    db()->exec('ALTER TABLE users ADD COLUMN member_id INT UNSIGNED NULL');
+    db()->exec("INSERT INTO users (email, name, member_id, password_hash, created_at, updated_at) VALUES (NULL, NULL, $m, 'x', NOW(), NOW())");
+    db()->exec("DELETE FROM schema_migrations WHERE version = '0008_users_independent'");
+    run_migrations(db());
+    $u = Users::findByEmail('legacy@example.org');
+    same(['legacy@example.org', 'Legacy Name', $m], [$u['email'] ?? null, $u['display_name'] ?? null, $u['member_id'] ?? null], 'email and name copied from the member; resolved by address');
+    $cols = db()->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'")->fetchAll(PDO::FETCH_COLUMN);
+    ok(!in_array('member_id', $cols, true), 'member_id is gone again');
+    // a second full re-run, when everything is already applied
+    db()->exec("DELETE FROM schema_migrations WHERE version = '0008_users_independent'");
+    run_migrations(db());
+    same('1', (string) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version = '0008_users_independent'")->fetchColumn(), 'recorded once');
+    same(1, (int) db()->query('SELECT COUNT(*) FROM users')->fetchColumn(), 'data intact');
+    purge_test_clear();
+});
+
+test('email resolution: membership comes from the address, per request, never stored', function (): void {
+    purge_test_clear();
+    $uid = Users::create('Resolve@Example.org', 'Plain Name', 'x');
+    $u = Users::findByEmail('resolve@example.org');
+    same(['resolve@example.org', 'Plain Name', null, false, false, 'active'], [$u['email'], $u['display_name'], $u['member_id'], $u['is_admin'], $u['create_surveys_allowed'], $u['status']], 'stored lowercase; no member, no rights');
+    same($uid, $u['id'], 'id is the users id');
+
+    $backup = Members::create('backup-admin@example.org', true, null);
+    Users::create('backup-admin@example.org', 'Backup', 'x');
+    $m = Members::create('resolve@example.org', true, null, 'Member Name', true);
+    $u = Users::findByEmail('resolve@example.org');
+    same([$m, 'Member Name', true, true], [$u['member_id'], $u['display_name'], $u['is_admin'], $u['create_surveys_allowed']], 'adding a member with that address is enough: no link step');
+    same($uid, $u['id'], 'still the same users row');
+
+    Members::setStatus($m, 'disabled');
+    same(null, Users::findActiveById($uid), 'a disabled member counts as signed out');
+    Members::setStatus($m, 'active');
+    ok(Users::findActiveById($uid) !== null, 'active again');
+    db()->prepare('UPDATE members SET is_admin = 0, create_surveys_allowed = 0 WHERE id = ?')->execute([$m]);
+    $u = Users::findActiveById($uid);
+    same([false, false, $m], [$u['is_admin'], $u['create_surveys_allowed'], $u['member_id']], 'flag changes apply on the next read');
+
+    db()->exec("DELETE FROM members WHERE id = $m");
+    $u = Users::findActiveById($uid);
+    same([null, false, 'Plain Name'], [$u['member_id'], $u['is_admin'], $u['display_name']], 'without the member the user is a plain user again');
+
+    // exact binary comparison: only the normalised form matches
+    db()->exec("INSERT INTO members (email, display_name, is_admin, create_surveys_allowed, status, created_at, updated_at) VALUES ('RESOLVE@example.org', 'Upper', 1, 1, 'active', NOW(), NOW())");
+    same(null, Users::findByEmail('resolve@example.org')['member_id'], 'a differently cased member address does not match');
+    purge_test_clear();
+});
+
+test('a non-member user has no member powers', function (): void {
+    purge_test_clear();
+    $uid = Users::create('basic@example.org', 'Basic', 'x');
+    $u = Users::findActiveById($uid);
+    same(false, user_can_create_surveys($u), 'no survey creation');
+    same(false, user_is_admin($u), 'no admin');
+    throws(LogicException::class, fn () => acting_member_id($u), 'acting_member_id refuses a user without a member');
+    same(false, survey_can_edit($u, ['created_by' => 0]), 'cannot edit surveys');
+    $m = Members::create('basic@example.org', true, null);
+    $u = Users::findActiveById($uid);
+    same($m, acting_member_id($u), 'with a member the id is that of the member');
+    purge_test_clear();
+});
+
+test('identified surveys: a basic user answers as user_id, a member as member_id', function (): void {
+    purge_test_clear();
+    [$s, [$q]] = survey_test_open('identified', false, 1);
+    $basic = Users::create('basic2@example.org', 'B', 'x');
+    $rid = Responses::submit($s, $basic, null, 'en', [$q => 'a']);
+    ok($rid !== null, 'accepted');
+    $r = Responses::find((int) $rid);
+    same([null, $basic, null], [$r['member_id'], $r['user_id'], $r['anon_id']], 'user_id only');
+    $m = Members::create('member2@example.org', false, null);
+    $mu = Users::create('member2@example.org', 'M', 'x');
+    $rid = Responses::submit($s, $mu, $m, 'en', [$q => 'a']);
+    $r = Responses::find((int) $rid);
+    same([$m, null, null], [$r['member_id'], $r['user_id'], $r['anon_id']], 'member_id only');
+    same(null, Responses::submit($s, $basic, null, 'en', [$q => 'again']), 'one response per user');
+    purge_test_clear();
+});
+
+test('one response per PERSON: answered as a basic user, promoted to member, cannot answer again', function (): void {
+    purge_test_clear();
+    [$s, [$q]] = survey_test_open('identified', false, 1);
+    $uid = Users::create('promote@example.org', 'P', 'x');
+    ok(Responses::submit($s, $uid, null, 'en', [$q => 'first']) !== null, 'answers as a basic user');
+    same(true, Responses::hasResponded($s, $uid, null), 'recognised as a user');
+    $m = Members::create('promote@example.org', false, null);
+    $u = Users::findActiveById($uid);
+    same($m, $u['member_id'], 'the same account is now a member');
+    same(true, Responses::hasResponded($s, $uid, $m), 'after promotion still recognised (the user_id side of the check)');
+    same(null, Responses::submit($s, $uid, $m, 'en', [$q => 'second']), 'the second answer is refused');
+    same(1, Responses::count($s), 'one response stored');
+
+    // the other direction: answered as a member (member_id stored), the same account is checked as a member
+    [$s2, [$q2]] = survey_test_open('identified', false, 1);
+    ok(Responses::submit($s2, $uid, $m, 'en', [$q2 => 'first']) !== null, 'answers as a member');
+    same(true, Responses::hasResponded($s2, $uid, $m), 'recognised by member_id');
+    same(null, Responses::submit($s2, $uid, $m, 'en', [$q2 => 'second']), 'refused');
+    purge_test_clear();
+});
+
+test('Users::purgeUnusedBefore: only old, member-less users without any response', function (): void {
+    purge_test_clear();
+    [$s, [$q]] = survey_test_open('identified', false, 1);
+    $old = purge_test_user('old@example.org', 3);
+    $young = purge_test_user('young@example.org', 1);
+    $member = purge_test_user('old-member@example.org', 30);
+    Members::create('old-member@example.org', false, null);
+    $answered = purge_test_user('old-answered@example.org', 400);
+    Responses::submit($s, $answered, null, 'en', [$q => 'x']);
+    db()->prepare("INSERT INTO password_resets (user_id, token_hash, expires_at, created_at, updated_at) VALUES (?, ?, ?, NOW(), NOW())")
+        ->execute([$old, str_repeat('c', 64), gmdate('Y-m-d H:i:s', time() + 3600)]);
+    $stats = [];
+    same(1, Users::purgeUnused($stats), 'exactly the old unused one is deleted');
+    same([false, true, true, true], [purge_test_exists($old), purge_test_exists($young), purge_test_exists($member), purge_test_exists($answered)], 'younger, member and answered users stay');
+    same([0, 0], [$stats['raced'], $stats['fallback']], 'no race, no fallback');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM password_resets WHERE user_id = $old")->fetchColumn(), 'its password resets went with it (CASCADE)');
+    same(0, Users::purgeUnused(), 'nothing more to do');
+    purge_test_clear();
+});
+
+test('Users::purgeUnusedBefore: the age boundary is two days', function (): void {
+    purge_test_clear();
+    $just_over = purge_test_user('over@example.org', 2 + 60 / 86400);
+    $just_under = purge_test_user('under@example.org', 2 - 60 / 86400);
+    same(2, Users::UNUSED_DAYS, 'two days');
+    same(1, Users::purgeUnused(), 'one deleted');
+    same([false, true], [purge_test_exists($just_over), purge_test_exists($just_under)], 'a minute over goes, a minute under stays');
+    purge_test_clear();
+    $exact = purge_test_user('exact@example.org', 0);
+    $cut = db()->query("SELECT created_at FROM users WHERE id = $exact")->fetchColumn();
+    same(0, Users::purgeUnusedBefore((string) $cut), 'created exactly at the cutoff: kept (strictly older only)');
+    same(1, Users::purgeUnusedBefore(gmdate('Y-m-d H:i:s', strtotime((string) $cut . ' UTC') + 1)), 'one second older than the cutoff: deleted');
+    purge_test_clear();
+});
+
+/** Run tests/purge-child.php (a second connection); the first line it prints is already read. */
+function purge_child_start(string $cutoff): array
+{
+    $proc = proc_open([PHP_BINARY, __DIR__ . '/purge-child.php', $cutoff], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    ok(is_resource($proc), 'child process started');
+    same("ready\n", fgets($pipes[1]), 'child is ready');
+    return [$proc, $pipes];
+}
+
+/** Finish the child: its decoded JSON line. */
+function purge_child_finish($proc, array $pipes): array
+{
+    fclose($pipes[0]);
+    $line = (string) stream_get_contents($pipes[1]);
+    $err = (string) stream_get_contents($pipes[2]);
+    $code = proc_close($proc);
+    $res = json_decode(trim($line), true);
+    ok(is_array($res) && !isset($res['error']), 'the purge did not crash: ' . trim($line) . ' ' . trim($err));
+    same(0, $code, 'exit code 0');
+    return is_array($res) ? $res : [];
+}
+
+test('Users::purgeUnusedBefore: error 1451 on a delete (a response arrived after the check): fallback skips that row; other errors are rethrown', function (): void {
+    purge_test_clear();
+    $victim = purge_test_user('race-victim@example.org', 5);
+    $victim2 = purge_test_user('race-victim2@example.org', 5);
+    $other1 = purge_test_user('race-other1@example.org', 5);
+    $other2 = purge_test_user('race-other2@example.org', 5);
+    $cutoff = gmdate('Y-m-d H:i:s', time() - 2 * 86400);
+    // What happens at the foreign key is proven in the migration 0008 test: deleting a user that has
+    // a response gives error 1451. InnoDB re-evaluates a DELETE's NOT EXISTS under the row lock, so
+    // a second connection cannot slip a response past the check on a real server (the next test
+    // shows that safe behaviour), and the window inside one statement cannot be hit from outside.
+    // This test therefore makes the delete of the two victims fail with exactly that error, from a
+    // trigger, and checks what the code does with it.
+    db()->exec('DROP TRIGGER IF EXISTS ss_test_race');
+    db()->exec("CREATE TRIGGER ss_test_race BEFORE DELETE ON users FOR EACH ROW
+        BEGIN
+            IF OLD.id IN ($victim, $victim2) THEN
+                SIGNAL SQLSTATE '23000' SET MYSQL_ERRNO = 1451, MESSAGE_TEXT = 'forced foreign key refusal';
+            END IF;
+        END");
+    try {
+        $stats = [];
+        $deleted = Users::purgeUnusedBefore($cutoff, $stats);
+        same(1, $stats['fallback'], 'the single statement was refused (1451): the row-by-row path ran');
+        same(2, $stats['raced'], 'both refused rows were skipped and counted');
+        same(2, $deleted, 'the other two unused users were deleted');
+        same([true, true, false, false], [purge_test_exists($victim), purge_test_exists($victim2), purge_test_exists($other1), purge_test_exists($other2)], 'refused rows kept, the rest gone');
+
+        // any other error code is not swallowed
+        db()->exec('DROP TRIGGER ss_test_race');
+        db()->exec("CREATE TRIGGER ss_test_race BEFORE DELETE ON users FOR EACH ROW
+            BEGIN
+                SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 1644, MESSAGE_TEXT = 'some other failure';
+            END");
+        throws(PDOException::class, fn () => Users::purgeUnusedBefore($cutoff), 'an error other than 1451 is rethrown');
+        same(true, purge_test_exists($victim), 'and nothing was deleted');
+    } finally {
+        db()->exec('DROP TRIGGER IF EXISTS ss_test_race');
+    }
+    purge_test_clear();
+});
+test('Users::purgeUnusedBefore: a response still uncommitted on another connection while the purge runs (it waits, nothing breaks)', function (): void {
+    purge_test_clear();
+    [$s] = survey_test_open('identified', false, 1);
+    $victim = purge_test_user('wait-victim@example.org', 5);
+    $other = purge_test_user('wait-other@example.org', 5);
+    db()->beginTransaction();
+    db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, user_id, locale, status, created_at) VALUES (?, NULL, NULL, ?, 'en', 'submitted', ?)")
+        ->execute([$s, $victim, gmdate('Y-m-d')]);
+    [$proc, $pipes] = purge_child_start(gmdate('Y-m-d H:i:s', time() - 2 * 86400));
+    usleep(1500000); // the purge is waiting for the victim row now
+    db()->commit();
+    $res = purge_child_finish($proc, $pipes);
+    same([true, false], [purge_test_exists($victim), purge_test_exists($other)], 'victim kept, the other one deleted');
+    same(1, (int) ($res['deleted'] ?? -1), 'one row deleted');
+    same(1, (int) db()->query("SELECT COUNT(*) FROM responses WHERE user_id = $victim")->fetchColumn(), 'the response is intact');
+    purge_test_clear();
+});
+
+test('purging unused users: the CLI tool and the opportunistic trigger', function (): void {
+    purge_test_clear();
+    $old = purge_test_user('cli-old@example.org', 4);
+    $young = purge_test_user('cli-young@example.org', 0.5);
+    $out = shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(SS_ROOT . '/tools/purge-users.php') . ' 2>&1');
+    same("1 unused user(s) deleted.\n", $out, 'the tool reports the count');
+    same([false, true], [purge_test_exists($old), purge_test_exists($young)], 'and deleted the old one only');
+    $old2 = purge_test_user('trig-old@example.org', 4);
+    for ($i = 0; $i < 2000 && purge_test_exists($old2); $i++) {
+        maybe_purge_users();
+    }
+    same(false, purge_test_exists($old2), 'maybe_purge_users() cleans up after a number of calls');
+    same(true, purge_test_exists($young), 'and still spares the young one');
+    purge_test_clear();
 });

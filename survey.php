@@ -34,8 +34,8 @@ if (!$open) {
     exit;
 }
 
-// An identified survey needs a signed-in member; any member may answer. After the login the
-// member comes back here (see safe_next_path()).
+// An identified survey needs a signed-in user; any user may answer, a member or not (registration
+// only proves a mailbox). After the login the user comes back here (see safe_next_path()).
 $user = null;
 if ($identified) {
     $user = current_user();
@@ -62,8 +62,9 @@ $page += [
     'values' => [],
     'error' => null,
 ];
-// One response per member in an identified survey: a second visit gets a neutral message.
-$already = $identified && Responses::hasResponded($survey['id'], (int) $user['member_id']);
+// One response per person in an identified survey, whether they answered as a basic user or as a member
+// (an address added as a member later is still the same person): a second visit gets a neutral message.
+$already = $identified && Responses::hasResponded($survey['id'], (int) $user['id'], $user['member_id']);
 $renderAlready = static function () use ($page): never {
     header('Cache-Control: no-store');
     render('survey', array_replace($page, ['pageTitle' => tr('survey.already_title'), 'state' => 'already', 'noIndex' => true, 'noFollow' => true]));
@@ -120,9 +121,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    $id = Responses::submit($survey['id'], $identified ? (int) $user['member_id'] : null, $locale, $answers);
-    if ($id === null && $identified && Responses::hasResponded($survey['id'], (int) $user['member_id'])) {
-        $renderAlready(); // a parallel request of the same member was faster
+    $id = Responses::submit($survey['id'], $identified ? (int) $user['id'] : null, $identified ? $user['member_id'] : null, $locale, $answers);
+    if ($id === null && $identified && Responses::hasResponded($survey['id'], (int) $user['id'], $user['member_id'])) {
+        $renderAlready(); // a parallel request of the same person was faster
     }
     if ($id === null) { // closed or changed meanwhile
         render('survey', array_replace($page, ['pageTitle' => tr('survey.unavailable_title'), 'state' => 'unavailable']));

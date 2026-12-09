@@ -6,7 +6,7 @@ require __DIR__ . '/../src/bootstrap.php';
 page('admin/member');
 
 $user = require_admin();
-$actor = (int) $user['member_id'];
+$actor = acting_member_id($user);
 
 // The member comes from ?id=<number> (the routing allows one path segment only).
 $idInput = $_GET['id'] ?? null;

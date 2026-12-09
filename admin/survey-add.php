@@ -40,7 +40,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    $id = Surveys::create($locale, (string) $title, $mode, $isPublic, (int) $user['member_id']);
+    $id = Surveys::create($locale, (string) $title, $mode, $isPublic, acting_member_id($user));
     flash('notice', 'survey.added');
     header('Location: ' . url('admin/survey-edit') . '?id=' . $id, true, 303);
     exit;

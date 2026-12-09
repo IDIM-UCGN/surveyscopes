@@ -12,11 +12,14 @@ final class Responses
      * Store one response with its answers ($answers: question id => text, only
      * answered questions). The survey row is locked for the transaction and checked
      * again: it must still be open, and the caller's identity must fit the answer
-     * mode (anonymous: no member; identified: a member who has not answered yet).
-     * The first response also locks the answer mode. Returns the response id, or
+     * mode (anonymous: nobody; identified: a signed-in user who has not answered yet).
+     * $userId is the signed-in users.id and $memberId the member of the same address, if
+     * any. The response is stored under exactly one identity: member_id if there is a
+     * member, else user_id (anonymous responses carry a random anon_id instead). The first
+     * response records its time in answer_mode_locked_at. Returns the response id, or
      * null if nothing was stored.
      */
-    public static function submit(int $surveyId, ?int $memberId, string $locale, array $answers): ?int
+    public static function submit(int $surveyId, ?int $userId, ?int $memberId, string $locale, array $answers): ?int
     {
         $own = !db()->inTransaction();
         if ($own) {
@@ -27,13 +30,14 @@ final class Responses
             $stmt->execute([$surveyId]);
             $survey = $stmt->fetch();
             if (!is_array($survey) || $survey['status'] !== 'open'
-                || ($survey['answer_mode'] === 'identified') !== ($memberId !== null)) {
+                || ($survey['answer_mode'] === 'identified') !== ($userId !== null)
+                || ($userId === null && $memberId !== null)) {
                 if ($own) {
                     db()->rollBack();
                 }
                 return null;
             }
-            if ($memberId !== null && self::hasResponded($surveyId, $memberId)) { // one response per member (also enforced by uq_responses_member)
+            if ($userId !== null && self::hasResponded($surveyId, $userId, $memberId)) { // one response per person (also enforced by uq_responses_member / uq_responses_user)
                 if ($own) {
                     db()->rollBack();
                 }
@@ -41,13 +45,20 @@ final class Responses
             }
             $now = db_now();
             try {
-                db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at)
-                    VALUES (?, ?, ?, ?, 'submitted', ?)")
-                    ->execute([$surveyId, $memberId === null ? bin2hex(random_bytes(16)) : null, $memberId, $locale, gmdate('Y-m-d')]);
+                db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, user_id, locale, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'submitted', ?)")
+                    ->execute([
+                        $surveyId,
+                        $userId === null ? bin2hex(random_bytes(16)) : null,
+                        $userId !== null ? $memberId : null,
+                        $userId !== null && $memberId === null ? $userId : null,
+                        $locale,
+                        gmdate('Y-m-d'),
+                    ]);
             } catch (PDOException $e) {
-                // Defense in depth: the survey row lock above already keeps two requests of one member apart.
+                // Defense in depth: the survey row lock above already keeps two requests of one person apart.
                 // Only this one violation is the neutral "already answered"; everything else is rethrown.
-                if (!self::isDuplicateMember($e)) {
+                if (!self::isDuplicateRespondent($e)) {
                     throw $e;
                 }
                 if ($own) {
@@ -83,20 +94,27 @@ final class Responses
 
     /**
      * True only for the duplicate-key error (SQLSTATE 23000, driver error 1062) on
-     * uq_responses_member. Both MySQL ("... for key 'responses.uq_responses_member'")
-     * and MariaDB ("... for key 'uq_responses_member'") name the key in the message.
+     * uq_responses_member or uq_responses_user. Both MySQL ("... for key
+     * 'responses.uq_responses_member'") and MariaDB ("... for key 'uq_responses_member'")
+     * name the key in the message.
      */
-    public static function isDuplicateMember(PDOException $e): bool
+    public static function isDuplicateRespondent(PDOException $e): bool
     {
         return (string) $e->getCode() === '23000'
             && (int) ($e->errorInfo[1] ?? 0) === 1062
-            && str_contains($e->getMessage(), 'uq_responses_member');
+            && (str_contains($e->getMessage(), 'uq_responses_member') || str_contains($e->getMessage(), 'uq_responses_user'));
     }
-    /** True if the member already answered this survey. */
-    public static function hasResponded(int $surveyId, int $memberId): bool
+
+    /**
+     * True if this person already answered the survey. A person is the signed-in user and, if
+     * the address is a member's, that member: a response counts under either identity, so
+     * somebody who answered as a basic user and was added as a member later cannot answer again
+     * (and the other way round).
+     */
+    public static function hasResponded(int $surveyId, int $userId, ?int $memberId): bool
     {
-        $stmt = db()->prepare('SELECT 1 FROM responses WHERE survey_id = ? AND member_id = ? LIMIT 1');
-        $stmt->execute([$surveyId, $memberId]);
+        $stmt = db()->prepare('SELECT 1 FROM responses WHERE survey_id = ? AND (user_id = ? OR member_id = ?) LIMIT 1');
+        $stmt->execute([$surveyId, $userId, $memberId ?? 0]); // member ids start at 1: 0 matches nothing
         return $stmt->fetchColumn() !== false;
     }
 
@@ -107,10 +125,10 @@ final class Responses
         return (int) $stmt->fetchColumn();
     }
 
-    /** One response: ['id', 'survey_id', 'anon_id', 'member_id', 'locale', 'status', 'created_at', 'answers' => [question id => value]], or null. */
+    /** One response: ['id', 'survey_id', 'anon_id', 'member_id', 'user_id', 'locale', 'status', 'created_at', 'answers' => [question id => value]], or null. */
     public static function find(int $id): ?array
     {
-        $stmt = db()->prepare('SELECT id, survey_id, anon_id, member_id, locale, status, created_at FROM responses WHERE id = ?');
+        $stmt = db()->prepare('SELECT id, survey_id, anon_id, member_id, user_id, locale, status, created_at FROM responses WHERE id = ?');
         $stmt->execute([$id]);
         $row = $stmt->fetch();
         if (!is_array($row)) {

@@ -32,7 +32,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $id = null;
     if ($error === null) {
         try {
-            $id = Members::create($email, $isAdmin, (int) $user['member_id'], $name, $createSurveys);
+            $id = Members::create($email, $isAdmin, acting_member_id($user), $name, $createSurveys);
         } catch (PDOException $e) {
             if ((int) ($e->errorInfo[1] ?? 0) !== 1062) { // only a duplicate key means "address taken"
                 throw $e;
@@ -49,7 +49,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    audit_member_created((int) $user['member_id'], $id, $isAdmin, $createSurveys);
+    audit_member_created(acting_member_id($user), $id, $isAdmin, $createSurveys);
     flash('notice', 'members.added');
     header('Location: ' . url('admin/member') . '?id=' . $id, true, 303);
     exit;

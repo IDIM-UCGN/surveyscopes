@@ -154,8 +154,7 @@ function http_location(array $response): ?string
 function http_person(string $email, bool $admin): int
 {
     $id = Members::create($email, $admin, null);
-    Users::create($id, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($id);
+    test_account_for($id, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
     return $id;
 }
 
@@ -730,14 +729,15 @@ test('HTTP: registration end to end, the mailed link read back from the log', fu
     $page = http_request('GET', '/en/register-confirm', [], $jar);
     $r = http_request('POST', '/en/register-confirm', ['_csrf' => http_csrf($page['body']), 'password' => 'short', 'password_repeat' => 'short'], $jar);
     ok(str_contains((string) http_alert(http_request('GET', '/en/register-confirm', [], $jar)['body']), 'at least 12 characters'), 'too short message');
-    same(null, Members::findByEmail('new.person@example.org'), 'nothing created by the failures');
+    same(null, Users::findByEmail('new.person@example.org'), 'nothing created by the failures');
 
     $page = http_request('GET', '/en/register-confirm', [], $jar);
     $r = http_request('POST', '/en/register-confirm', ['_csrf' => http_csrf($page['body']), 'password' => $pw, 'password_repeat' => $pw], $jar);
     same([303, '/en/login'], [$r['status'], http_location($r)], 'success: redirect to the login page');
     same('Your account is ready. You can sign in now.', http_alert(http_request('GET', '/en/login', [], $jar)['body']), 'success message');
-    $m = Members::findByEmail('new.person@example.org');
-    same(['New Person', false, false, 'active'], [$m['display_name'] ?? null, $m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null, $m['status'] ?? null], 'member with the entered name and no flags');
+    $u = Users::findByEmail('new.person@example.org');
+    same(['New Person', null, false, false, 'active'], [$u['display_name'] ?? null, $u['member_id'] ?? null, $u['is_admin'] ?? null, $u['create_surveys_allowed'] ?? null, $u['status'] ?? null], 'account with the entered name, no member, no rights');
+    same(null, Members::findByEmail('new.person@example.org'), 'registration creates no member');
     $fresh = [];
     same([303, '/en/'], [http_login($fresh, 'new.person@example.org')['status'], '/en/'], 'the new member can sign in');
 
@@ -758,7 +758,9 @@ test('HTTP: registration end to end, the mailed link read back from the log', fu
     $page = http_request('GET', '/en/register-confirm', [], $jar);
     http_request('POST', '/en/register-confirm', ['_csrf' => http_csrf($page['body']), 'password' => $pw, 'password_repeat' => $pw], $jar);
     $c = Members::findByEmail('claim.me@example.org');
-    same([true, true, 'Existing Name'], [$c['is_admin'] ?? null, $c['create_surveys_allowed'] ?? null, $c['display_name'] ?? null], 'claimed: flags and name untouched');
+    same([true, true, 'Existing Name'], [$c['is_admin'] ?? null, $c['create_surveys_allowed'] ?? null, $c['display_name'] ?? null], 'member record untouched');
+    $cu = Users::findByEmail('claim.me@example.org');
+    same([$c['id'], true, true, 'Existing Name'], [$cu['member_id'] ?? null, $cu['is_admin'] ?? null, $cu['create_surveys_allowed'] ?? null, $cu['display_name'] ?? null], 'the account is that member, by address');
     $fresh = [];
     $r = http_login($fresh, 'claim.me@example.org');
     same([303, '/en/admin'], [$r['status'], http_location($r)], 'the claimed admin record leads to the dashboard');
@@ -929,7 +931,7 @@ test('HTTP: add a member', function (): void {
     $m = Members::findByEmail('ma-new@example.org');
     ok($m !== null, 'member created, address normalised');
     same([303, '/en/admin/member?id=' . $m['id']], [$r['status'], http_location($r)], 'redirects to the member page');
-    same(['Nia Newperson', true, true, 'active', $adminId, null], [$m['display_name'], $m['is_admin'], $m['create_surveys_allowed'], $m['status'], $m['created_by'], $m['claimed_at']], 'name, flags, creator, not claimed');
+    same(['Nia Newperson', true, true, 'active', $adminId, false], [$m['display_name'], $m['is_admin'], $m['create_surveys_allowed'], $m['status'], $m['created_by'], Members::findById($m['id'])['has_account'] ?? null], 'name, flags, creator, no account');
     ok(str_contains((string) http_alert(http_request('GET', '/en/admin/member?id=' . $m['id'], [], $jar)['body']), 'has been added'), 'success shown on the member page');
     same([['member_created', ['is_admin' => true, 'create_surveys_allowed' => true], $adminId]], http_audit($m['id']), 'audit: created, by the acting admin, flags only');
 
@@ -1118,8 +1120,7 @@ test('HTTP: delete only members who never registered, with a confirmation step',
     $late = Members::create('md-late@example.org', false, $adminId);
     $lateDelete = '/en/admin/member-delete?id=' . $late;
     $token = http_csrf(http_request('GET', $lateDelete, [], $jar)['body']);
-    Users::create($late, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($late);
+    test_account_for($late, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
     $r = http_request('POST', $lateDelete, ['_csrf' => $token], $jar);
     same(303, $r['status'], 'registered meanwhile: refused');
     ok(Members::findById($late) !== null, 'the member is still there');
@@ -1721,8 +1722,7 @@ test('HTTP: a member with create_surveys_allowed (not an admin) works on their o
     http_survey_question($adminJar, (int) $adminSurvey['id'], 'Admin question?', false);
 
     $id = Members::create('sc-creator@example.org', false, null, null, true);
-    Users::create($id, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
-    Members::markClaimed($id);
+    test_account_for($id, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
     $user = Users::findByEmail('sc-creator@example.org');
     same([false, true, true], [user_is_admin($user), user_can_create_surveys($user), ($user['create_surveys_allowed'] ?? null) === true], 'the flag as the app reads it');
 
@@ -1800,6 +1800,48 @@ test('HTTP: the survey description is plain text: nothing is parsed, HTML is esc
     ok(!str_contains($edit, 'Formatting:'), 'the edit page no longer promises formatting');
 });
 
+test('HTTP: a user who is not a member: signs in, is refused everywhere in the admin area, answers an identified survey as a user', function (): void {
+    [$jar] = http_admin_session('basic-admin@example.org');
+    $survey = http_survey_create($jar, 'For every account', 'identified', false);
+    $sid = (int) $survey['id'];
+    http_survey_question($jar, $sid, 'Your view?', true);
+    http_survey_post($jar, $sid, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
+    $path = '/en/survey/' . $survey['slug'];
+    $qid = (int) Questions::listForSurvey($sid)[0]['id'];
+
+    $uid = Users::create('basic.user@example.org', 'Basic User', password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    same(null, Members::findByEmail('basic.user@example.org'), 'no member behind the account');
+    $basic = [];
+    $r = http_login($basic, 'basic.user@example.org');
+    same([303, '/en/'], [$r['status'], http_location($r)], 'signs in, lands on the public home page (no dashboard)');
+    foreach (['/en/admin', '/en/admin/members', '/en/admin/member-add', '/en/admin/surveys', '/en/admin/survey-add', '/en/admin/settings'] as $adminPath) {
+        same(403, http_request('GET', $adminPath, [], $basic)['status'], 'refused: ' . $adminPath);
+    }
+    $page = http_request('GET', '/en/', [], $basic);
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => http_csrf($page['body']), 'email' => 'sneak2@example.org'], $basic);
+    same([403, null], [$r['status'], Members::findByEmail('sneak2@example.org')], 'POST refused, nothing created');
+
+    $page = http_request('GET', $path, [], $basic);
+    ok(str_contains($page['body'], '<textarea'), 'sees the form of the identified survey');
+    $csrf = http_csrf($page['body']);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'From a plain account']], $basic);
+    same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'answer accepted');
+    $row = db()->query("SELECT member_id, user_id, anon_id FROM responses WHERE survey_id = $sid")->fetch();
+    same([null, $uid, null], [$row['member_id'], $row['user_id'], $row['anon_id']], 'stored under the user, not a member');
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Second']], $basic);
+    ok(str_contains($r['body'], 'Already answered'), 'the second try gets the neutral message');
+    same(1, Responses::count($sid), 'still one response');
+
+    // an admin adds that address as a member: next request the same session has member rights, no link step
+    $m = Members::create('basic.user@example.org', true, null);
+    same(200, http_request('GET', '/en/admin/members', [], $basic)['status'], 'now an admin: the same session is let in');
+    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Third']], $basic);
+    ok(str_contains($r['body'], 'Already answered'), 'and the earlier answer still counts: no second answer as a member');
+    same(1, Responses::count($sid), 'still one response');
+    Members::setStatus($m, 'disabled');
+    same(302, http_request('GET', '/en/admin/members', [], $basic)['status'], 'a disabled member is signed out on the next request');
+});
+
 test('HTTP: identified survey: a member answers once, the second try gets the neutral message', function (): void {
     [$jar] = http_admin_session('once-admin@example.org');
     $survey = http_survey_create($jar, 'Once only', 'identified', false);
@@ -1827,7 +1869,7 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     ok(str_contains($r['body'], 'Already answered'), 'says so');
     same(400, http_request('POST', $path, ['q' => [$qid => 'Second']], $member)['status'], 'CSRF is checked first');
     same(1, Responses::count($sid), 'still one response');
-    same(true, Responses::hasResponded($sid, $memberId), 'stored for the member');
+    same(true, Responses::hasResponded($sid, 0, $memberId), 'stored for the member');
 
     // another member is not affected
     http_person('once-member2@example.org', false);

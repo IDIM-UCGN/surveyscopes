@@ -25,7 +25,7 @@ function registration_available(): bool
  * valid (the page shows one neutral message), or 'invalid_email',
  * 'invalid_name', 'throttled', 'unavailable'.
  *
- *  - no member, or an active member without an account: a link is mailed
+ *  - an address without an account (member or not): a link is mailed
  *    (a new request replaces the older link of that address);
  *  - an address with an account: a different mail that points to the login
  *    page, no token;
@@ -68,6 +68,7 @@ function registration_request(string $name, string $email, string $locale): stri
     if (random_int(1, 100) === 1) {
         RegistrationTokens::purgeOlderThan(24);
     }
+    maybe_purge_users();
 
     $base = mail_link_base('registration');
     if ($base === null) {
@@ -122,12 +123,11 @@ function registration_check_token(string $token): ?array
  * and create the account. Returns 'done', or the problem: invalid_link,
  * mismatch, too_short, too_long, invalid.
  *
- * In one transaction the link is used up (it works once), then either the
- * existing member of the address without an account is claimed (its admin
- * flag, survey permission and status stay as they are; a name is added only if
- * it has none) or a new member without any flags is created, and the account
- * is linked to it. A disabled member, or one that got an account meanwhile,
- * ends as 'invalid_link'.
+ * In one transaction the link is used up (it is deleted, so it works once) and the
+ * account is created with the verified address and the name from the form. No member is
+ * created or changed: whether the address belongs to a member is found by comparing
+ * addresses whenever it matters (see Users). An address of a disabled member, or one that
+ * got an account meanwhile, ends as 'invalid_link'.
  */
 function registration_complete(int $tokenId, string $password, string $repeat): string
 {
@@ -150,19 +150,11 @@ function registration_complete(int $tokenId, string $password, string $repeat): 
             return 'invalid_link';
         }
         $member = Members::findByEmailForUpdate($link['email']);
-        if ($member === null) {
-            $memberId = Members::create($link['email'], false, null, $link['display_name']);
-        } elseif ($member['status'] !== 'active' || Users::findIdByMemberIdForUpdate((int) $member['id']) !== null) {
-            $pdo->commit(); // the link stays used up
+        if (($member !== null && $member['status'] !== 'active') || Users::findIdByEmailForUpdate($link['email']) !== null) {
+            $pdo->commit(); // the link stays used up (it is already deleted)
             return 'invalid_link';
-        } else {
-            $memberId = (int) $member['id'];
-            if ($member['display_name'] === null && $link['display_name'] !== null) {
-                Members::setDisplayName($memberId, $link['display_name']);
-            }
         }
-        Users::create($memberId, $hash);
-        Members::markClaimed($memberId);
+        Users::create($link['email'], $link['display_name'], $hash);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {

@@ -20,8 +20,8 @@ if ($member === null) {
 $memberPage = url('admin/member') . '?id=' . $id;
 $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 
-// Only members who never registered; checked again here on every request, not only in the button.
-if ($member['has_account'] || $member['claimed_at'] !== null) {
+// Only members nobody has signed up as (no account with the same address); checked again here on every request, not only in the button.
+if ($member['has_account']) {
     flash('error', 'members.delete_refused');
     header('Location: ' . $memberPage, true, $isPost ? 303 : 302);
     exit;
@@ -29,8 +29,8 @@ if ($member['has_account'] || $member['claimed_at'] !== null) {
 
 if ($isPost) {
     csrf_require();
-    if (Members::deleteUnclaimed($id)) { // refuses (false) if the member registered in the meantime
-        audit_member_deleted((int) $user['member_id'], $id);
+    if (Members::deleteWithoutAccount($id)) { // refuses (false) if the member registered in the meantime
+        audit_member_deleted(acting_member_id($user), $id);
         flash('notice', 'members.deleted');
         header('Location: ' . url('admin/members'), true, 303);
     } else {
