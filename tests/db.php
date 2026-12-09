@@ -1594,15 +1594,13 @@ test('Users::purgeUnusedBefore: error 1451 on a delete (a response arrived after
     // a response gives error 1451. InnoDB re-evaluates a DELETE's NOT EXISTS under the row lock, so
     // a second connection cannot slip a response past the check on a real server (the next test
     // shows that safe behaviour), and the window inside one statement cannot be hit from outside.
-    // This test therefore makes the delete of the two victims fail with exactly that error, from a
-    // trigger, and checks what the code does with it.
-    db()->exec('DROP TRIGGER IF EXISTS ss_test_race');
-    db()->exec("CREATE TRIGGER ss_test_race BEFORE DELETE ON users FOR EACH ROW
-        BEGIN
-            IF OLD.id IN ($victim, $victim2) THEN
-                SIGNAL SQLSTATE '23000' SET MYSQL_ERRNO = 1451, MESSAGE_TEXT = 'forced foreign key refusal';
-            END IF;
-        END");
+    // So the refusal is forced here: a scratch table with a RESTRICT foreign key to users holds a
+    // row for each of the two victims. The purge's own conditions do not look at that table, just
+    // as they would not see a response that arrives late, and the delete is refused with the same
+    // error 1451. (A trigger would do too, but needs privileges that CI databases do not grant.)
+    db()->exec('DROP TABLE IF EXISTS ss_test_ref');
+    db()->exec('CREATE TABLE ss_test_ref (user_id INT UNSIGNED NOT NULL, CONSTRAINT fk_ss_test_ref FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT) ENGINE=InnoDB');
+    db()->exec("INSERT INTO ss_test_ref (user_id) VALUES ($victim), ($victim2)");
     try {
         $stats = [];
         $deleted = Users::purgeUnusedBefore($cutoff, $stats);
@@ -1611,16 +1609,17 @@ test('Users::purgeUnusedBefore: error 1451 on a delete (a response arrived after
         same(2, $deleted, 'the other two unused users were deleted');
         same([true, true, false, false], [purge_test_exists($victim), purge_test_exists($victim2), purge_test_exists($other1), purge_test_exists($other2)], 'refused rows kept, the rest gone');
 
-        // any other error code is not swallowed
-        db()->exec('DROP TRIGGER ss_test_race');
-        db()->exec("CREATE TRIGGER ss_test_race BEFORE DELETE ON users FOR EACH ROW
-            BEGIN
-                SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 1644, MESSAGE_TEXT = 'some other failure';
-            END");
-        throws(PDOException::class, fn () => Users::purgeUnusedBefore($cutoff), 'an error other than 1451 is rethrown');
-        same(true, purge_test_exists($victim), 'and nothing was deleted');
+        // any other error is not swallowed: with the members table out of the way the purge's own
+        // subquery fails (error 1146), and that must reach the caller
+        db()->exec('RENAME TABLE members TO members_ss_away');
+        try {
+            throws(PDOException::class, fn () => Users::purgeUnusedBefore($cutoff), 'an error other than 1451 is rethrown');
+        } finally {
+            db()->exec('RENAME TABLE members_ss_away TO members');
+        }
+        same(true, purge_test_exists($victim), 'and nothing was deleted by it');
     } finally {
-        db()->exec('DROP TRIGGER IF EXISTS ss_test_race');
+        db()->exec('DROP TABLE IF EXISTS ss_test_ref');
     }
     purge_test_clear();
 });
