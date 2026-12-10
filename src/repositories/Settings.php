@@ -10,7 +10,7 @@ declare(strict_types=1);
 final class Settings
 {
     /** Keys an admin may edit on the preferences page; internal keys start with "_". */
-    public const EDITABLE = ['site_name', 'mail_from'];
+    public const EDITABLE = ['site_name', 'mail_from', 'color_scheme', 'show_survey_list'];
 
     public static function set(string $key, mixed $value): void
     {

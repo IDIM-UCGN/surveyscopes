@@ -122,6 +122,19 @@ address is ignored and logged. The earlier hidden setting `_base_url` and any `b
 row in the settings table are no longer read, so an instance that relied on
 them must set `base_url` in its configuration once.
 
+## Scheduled clean-up of unused accounts
+
+Somebody who registers but is not a member and never answers a survey leaves an
+unused account behind. It is deleted two hours after it was created (an account
+with a response, or whose address belongs to a member, is never deleted). The
+site does this by itself: about one login or registration request in a hundred
+runs the clean-up, so it needs no setup but depends on traffic.
+
+If the host offers cron (or another scheduler), run the clean-up on a clock as
+well: `php tools/purge-users.php`. The header of that file has the exact command
+and an example schedule, and the tool prints how many accounts it deleted. On
+shared hosting without cron, do nothing: the built-in clean-up is enough.
+
 ## Instance repository (reference implementation)
 
 ```

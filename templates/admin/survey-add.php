@@ -14,12 +14,13 @@ declare(strict_types=1);
         <div class="col-lg-7">
             <form method="post" action="<?= e(url('admin/survey-add')) ?>" class="card card-body">
                 <?= csrf_field() ?>
+                <?= required_legend() ?>
                 <div class="mb-3">
-                    <label class="form-label" for="survey-title"><?= t('survey.title_field') ?></label>
+                    <label class="form-label" for="survey-title"><?= t('survey.title_field') ?><?= required_mark() ?></label>
                     <input class="form-control" type="text" id="survey-title" name="title" value="<?= e($title) ?>" maxlength="<?= Surveys::TITLE_MAX ?>" required autofocus>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label" for="survey-locale"><?= t('survey.default_locale') ?></label>
+                    <label class="form-label" for="survey-locale"><?= t('survey.default_locale') ?><?= required_mark() ?></label>
                     <select class="form-select" id="survey-locale" name="default_locale">
 <?php foreach (locales() as $code): ?>
                         <option value="<?= e($code) ?>"<?= $code === $defaultLocale ? ' selected' : '' ?>><?= e(locale_name($code)) ?></option>
@@ -28,7 +29,7 @@ declare(strict_types=1);
                     <div class="form-text"><?= t('survey.default_locale_help') ?></div>
                 </div>
                 <fieldset class="mb-3">
-                    <legend class="form-label fs-6"><?= t('survey.answer_mode') ?></legend>
+                    <legend class="form-label fs-6"><?= t('survey.answer_mode') ?><?= required_mark() ?></legend>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" name="answer_mode" id="mode-anonymous" value="anonymous"<?= $mode === 'anonymous' ? ' checked' : '' ?> required>
                         <label class="form-check-label" for="mode-anonymous"><?= t('survey.mode.anonymous') ?></label>

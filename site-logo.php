@@ -12,7 +12,7 @@ require __DIR__ . '/src/bootstrap.php';
 
 $file = site_logo_file();
 if ($file === null) {
-    header('Location: ' . SS_DEFAULT_LOGO, true, 302);
+    header('Location: ' . default_logo_url(), true, 302);
     exit;
 }
 $path = uploads_dir() . '/' . $file;

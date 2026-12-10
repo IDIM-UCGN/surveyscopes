@@ -76,6 +76,33 @@ final class Surveys
     }
 
     /**
+     * Surveys whose slug or any translated title contains $term (case-insensitive), newest first:
+     * ['total' => all matches, 'items' => up to $limit rows with id, slug, status, title (default locale)].
+     */
+    public static function search(string $term, int $limit = 8): array
+    {
+        $term = mb_substr(trim($term), 0, 100, 'UTF-8');
+        if ($term === '') {
+            return ['total' => 0, 'items' => []];
+        }
+        // Slugs are ASCII (an ascii column): comparing one with a pattern that has other characters is a
+        // collation error, and could not match anyway, so only an ASCII term looks at the slug.
+        $where = " WHERE EXISTS (SELECT 1 FROM survey_translations x WHERE x.survey_id = s.id AND x.title LIKE ? ESCAPE '!')";
+        $params = [db_like_contains($term)];
+        if (preg_match('/\A[\x20-\x7e]+\z/', $term) === 1) {
+            $where = " WHERE s.slug LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM survey_translations x WHERE x.survey_id = s.id AND x.title LIKE ? ESCAPE '!')";
+            $params = [db_like_contains(strtolower($term)), db_like_contains($term)];
+        }
+        $count = db()->prepare('SELECT COUNT(*) FROM surveys s' . $where);
+        $count->execute($params);
+        $stmt = db()->prepare('SELECT s.id, s.slug, s.status, t.title FROM surveys s
+            LEFT JOIN survey_translations t ON t.survey_id = s.id AND t.locale = s.default_locale'
+            . $where . ' ORDER BY s.id DESC LIMIT ' . max(1, $limit));
+        $stmt->execute($params);
+        return ['total' => (int) $count->fetchColumn(), 'items' => $stmt->fetchAll()];
+    }
+
+    /**
      * Open, public surveys for the public list: slug, title, description and
      * 'fallback' (true if there is no translation in $locale, so the default
      * locale's text is shown; then 'locale' is that locale).

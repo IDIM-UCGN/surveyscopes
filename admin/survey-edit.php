@@ -184,7 +184,7 @@ render('admin/survey-edit', [
     'locale' => $locale,
     'translations' => $translations,
     'title' => (string) ($typedTranslation['title'] ?? $translations[$locale]['title'] ?? ''),
-    'description' => (string) ($typedTranslation['description'] ?? $translations[$locale]['description'] ?? ''),
+    'translationDescription' => (string) ($typedTranslation['description'] ?? $translations[$locale]['description'] ?? ''),
     'questions' => Questions::listForSurvey($id),
     'typed' => $typedQuestions,
     'selfBase' => url('admin/survey-edit') . '?id=' . $id,

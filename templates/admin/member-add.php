@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-/** @var string $email @var string $name @var bool $isAdmin @var bool $createSurveys @var array<string, string> $profile @var ?string $error */
+/** @var string $email @var string $name @var bool $adminChecked @var bool $surveysChecked @var array<string, string> $profile @var ?string $error */
 ?>
 <main class="container py-5">
     <div class="row justify-content-center">
@@ -11,11 +11,12 @@ declare(strict_types=1);
 <?php if ($error !== null): ?>
             <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>
-            <p class="mb-4"><?= t('members.add_intro') ?></p>
+            <p class="mb-3"><?= t('members.add_intro') ?></p>
+            <?= required_legend() ?>
             <form method="post" action="<?= e(url('admin/member-add')) ?>">
                 <?= csrf_field() ?>
                 <div class="mb-3">
-                    <label class="form-label" for="member-email"><?= t('members.email') ?></label>
+                    <label class="form-label" for="member-email"><?= t('members.email') ?><?= required_mark() ?></label>
                     <input class="form-control" type="email" id="member-email" name="email" value="<?= e($email) ?>" maxlength="254" autocomplete="off" required autofocus>
                 </div>
                 <div class="mb-3">
@@ -23,11 +24,11 @@ declare(strict_types=1);
                     <input class="form-control" type="text" id="member-name" name="name" value="<?= e($name) ?>" maxlength="255" autocomplete="off">
                 </div>
                 <div class="form-check mb-2">
-                    <input class="form-check-input" type="checkbox" id="member-admin" name="is_admin" value="1"<?= $isAdmin ? ' checked' : '' ?>>
+                    <input class="form-check-input" type="checkbox" id="member-admin" name="is_admin" value="1"<?= $adminChecked ? ' checked' : '' ?>>
                     <label class="form-check-label" for="member-admin"><?= t('members.is_admin') ?></label>
                 </div>
                 <div class="form-check mb-4">
-                    <input class="form-check-input" type="checkbox" id="member-surveys" name="create_surveys_allowed" value="1"<?= $createSurveys ? ' checked' : '' ?>>
+                    <input class="form-check-input" type="checkbox" id="member-surveys" name="create_surveys_allowed" value="1"<?= $surveysChecked ? ' checked' : '' ?>>
                     <label class="form-check-label" for="member-surveys"><?= t('members.create_surveys') ?></label>
                 </div>
 

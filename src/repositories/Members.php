@@ -148,10 +148,9 @@ final class Members
         if ($term === '') {
             return ['', []];
         }
-        $like = static fn (string $s): string => '%' . strtr($s, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
         // e-mail addresses are stored lower case in a binary column, names compare case-insensitively
         return [' WHERE (m.email LIKE ? ESCAPE \'!\' OR m.display_name LIKE ? ESCAPE \'!\')',
-            [$like(mb_strtolower($term, 'UTF-8')), $like($term)]];
+            [db_like_contains(mb_strtolower($term, 'UTF-8')), db_like_contains($term)]];
     }
 
     /**

@@ -13,6 +13,25 @@ const SS_LOGO_MAX_BYTES = 1048576;
 const SS_LOGO_MAX_PIXELS = 4000;
 const SS_LOGO_PATTERN = '/\Alogo-[0-9a-f]{16}\.(png|jpg|webp)\z/';
 const SS_DEFAULT_LOGO = '/assets/img/logo.svg';
+const SS_DEFAULT_LOGO_BLUE = '/assets/img/logo-blue.svg';
+
+/** Colour schemes an admin can choose (setting color_scheme); the first is the default. */
+const SS_COLOR_SCHEMES = ['green', 'blue'];
+/** Browser toolbar colour (meta theme-color) per scheme: the dark accent. */
+const SS_SCHEME_THEME_COLOR = ['green' => '#0f8a5f', 'blue' => '#1a4596'];
+
+/** The chosen colour scheme: one of SS_COLOR_SCHEMES, 'green' for a missing or unknown value. */
+function color_scheme(): string
+{
+    $value = setting('color_scheme', SS_COLOR_SCHEMES[0]);
+    return is_string($value) && in_array($value, SS_COLOR_SCHEMES, true) ? $value : SS_COLOR_SCHEMES[0];
+}
+
+/** Default logo (used while no logo is uploaded) in the colours of the chosen scheme. */
+function default_logo_url(): string
+{
+    return color_scheme() === 'blue' ? SS_DEFAULT_LOGO_BLUE : SS_DEFAULT_LOGO;
+}
 
 /** Is the public surveys page switched on? (setting show_survey_list, default yes) */
 function surveys_page_enabled(): bool
@@ -37,7 +56,7 @@ function site_logo_file(): ?string
 function site_logo_url(): string
 {
     $file = site_logo_file();
-    return $file === null ? SS_DEFAULT_LOGO : '/site-logo?v=' . substr(hash('sha256', $file), 0, 12);
+    return $file === null ? default_logo_url() : '/site-logo?v=' . substr(hash('sha256', $file), 0, 12);
 }
 
 /**

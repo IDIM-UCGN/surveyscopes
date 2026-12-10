@@ -38,6 +38,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $error = 'settings.invalid_mail_from';
     }
 
+    // The scheme is optional in the request (absent: unchanged); a value that is not one of the schemes is refused.
+    $scheme = $_POST['color_scheme'] ?? null;
+    if ($error === null && $scheme !== null && (!is_string($scheme) || !in_array($scheme, SS_COLOR_SCHEMES, true))) {
+        $error = 'settings.invalid_scheme';
+    }
+
     // A new logo is stored first: if it is refused, nothing else is saved either.
     $logo = $_FILES['logo'] ?? null;
     if ($error === null && is_array($logo) && ($logo['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
@@ -54,6 +60,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     } else {
         Settings::set('show_survey_list', ($_POST['show_survey_list'] ?? '') === '1');
         Settings::set('site_name', $cleanName);
+        if ($scheme !== null) {
+            Settings::set('color_scheme', $scheme);
+        }
         if (trim((string) $mailFrom) === '') {
             Settings::delete('mail_from'); // back to config mail.from
         } else {
@@ -72,7 +81,8 @@ render('admin/settings', [
     'pageTitle' => tr('admin.nav.website'),
     'noIndex' => true,
     'noFollow' => true,
-    'siteName' => site_name(),
+    'siteNameField' => site_name(),
+    'schemeChosen' => color_scheme(),
     'mailFrom' => is_string($storedFrom) ? $storedFrom : '',
     'configFrom' => is_string(config('mail.from')) ? (string) config('mail.from') : '',
     'effectiveFrom' => mail_from(),
