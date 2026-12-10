@@ -66,8 +66,7 @@ function provision_admin(
         $member = Members::findByEmailForUpdate($valid);
         if ($member === null) {
             $memberId = Members::create($valid, true, $createdBy, $name);
-            $userId = Users::create($memberId, $hash);
-            Members::markClaimed($memberId);
+            $userId = Users::create($valid, $name, $hash);
             $result = 'created';
         } elseif (!$allowUpdate) {
             throw new AdminExistsException('This address already exists.');
@@ -79,10 +78,9 @@ function provision_admin(
             if ($name !== null) {
                 Members::setDisplayName($memberId, $name); // an empty name keeps the stored one
             }
-            $userId = Users::findIdByMemberIdForUpdate($memberId);
+            $userId = Users::findIdByEmailForUpdate($valid);
             if ($userId === null) {
-                $userId = Users::create($memberId, $hash);
-                Members::markClaimed($memberId);
+                $userId = Users::create($valid, $name ?? $member['display_name'], $hash);
             } else {
                 Users::setPassword($userId, $hash);
             }

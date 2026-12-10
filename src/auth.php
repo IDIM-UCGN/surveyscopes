@@ -182,10 +182,12 @@ function take_flash(string $key): mixed
 /* ------------------------------------------------------------ users/admin */
 
 /**
- * The logged-in user, or null: ['id' (users.id), 'member_id', 'email',
- * 'display_name', 'is_admin' (bool), 'create_surveys_allowed' (bool), 'status',
- * 'last_login_at']. Re-read from the database
- * once per request; a disabled or deleted member counts as logged out.
+ * The logged-in user, or null: ['id' (users.id), 'email', 'display_name',
+ * 'member_id' (members.id of the member with the same address, or null for a user who
+ * is not a member), 'is_admin' (bool), 'create_surveys_allowed' (bool; both false
+ * without a member), 'status', 'last_login_at']. Re-read from the database once per
+ * request, so membership and rights are current; the address match is made in SQL
+ * (see Users). A user whose member is disabled, or who was deleted, counts as logged out.
  */
 function current_user(): ?array
 {
@@ -271,13 +273,28 @@ function user_can_create_surveys(?array $user): bool
  */
 function require_admin(): array
 {
-    $user = require_signed_in_member();
+    $user = require_signed_in_user();
     if (!user_is_admin($user)) {
         header('Cache-Control: no-store');
         render('403', ['pageTitle' => tr('403.title'), 'noIndex' => true, 'noFollow' => true], 403);
         exit;
     }
     return $user;
+}
+
+/**
+ * The members.id of the signed-in user, for the pages that act as a member (audit entries,
+ * created_by). The pages that call this are behind require_admin() or require_survey_creator(),
+ * which only let members through; a user without a member here is a bug, not a normal case,
+ * so this throws instead of passing 0 or null on.
+ */
+function acting_member_id(array $user): int
+{
+    $id = $user['member_id'] ?? null;
+    if (!is_int($id) || $id < 1) {
+        throw new LogicException('This action needs a member.');
+    }
+    return $id;
 }
 
 /**
@@ -288,7 +305,7 @@ function require_admin(): array
  */
 function require_survey_creator(): array
 {
-    $user = require_signed_in_member();
+    $user = require_signed_in_user();
     if (!user_can_create_surveys($user)) {
         header('Cache-Control: no-store');
         render('403', ['pageTitle' => tr('403.title'), 'noIndex' => true, 'noFollow' => true], 403);
@@ -297,8 +314,8 @@ function require_survey_creator(): array
     return $user;
 }
 
-/** The signed-in member; not logged in → 302 to the login page (with next). */
-function require_signed_in_member(): array
+/** The signed-in user (a member or not); not logged in → 302 to the login page (with next). */
+function require_signed_in_user(): array
 {
     $user = current_user();
     if ($user === null) {
@@ -431,6 +448,21 @@ function maybe_purge_attempts(): void
     }
 }
 
+/**
+ * Delete unused basic users (see Users::purgeUnusedBefore()) on about 1 in 100 calls, like the
+ * other clean-ups here. A failing clean-up never stops the request it runs in.
+ */
+function maybe_purge_users(): void
+{
+    if (random_int(1, 100) === 1) {
+        try {
+            Users::purgeUnused();
+        } catch (Throwable $e) {
+            app_log('purging unused users failed: ' . $e->getMessage());
+        }
+    }
+}
+
 /* ------------------------------------------------------------- passwords */
 
 /** null if acceptable, else 'too_short', 'too_long' or 'invalid'. */
@@ -522,6 +554,7 @@ function attempt_login(mixed $emailInput, mixed $passwordInput): string
     }
     session_begin();
     maybe_purge_attempts();
+    maybe_purge_users();
 
     $email = is_string($emailInput) && strlen($emailInput) <= SS_EMAIL_MAX_BYTES
         ? Members::validEmail($emailInput) : null; // ASCII only; anything else counts as invalid

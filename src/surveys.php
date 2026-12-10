@@ -14,7 +14,7 @@ const SS_ANSWER_MAX = 5000;
 const SS_SURVEY_FORM_SECONDS = 43200;
 
 /**
- * May this signed-in member (current_user()) edit or delete this survey?
+ * May this signed-in user (current_user(); in practice a member) edit or delete this survey?
  * Every edit or delete action of the survey admin pages asks this, not only
  * the list. For now: the creator, and admins (they may edit every survey,
  * docs/roles-and-invitations.md §3). When per-survey roles (editors) exist, only
@@ -25,7 +25,8 @@ function survey_can_edit(?array $user, array $survey): bool
     if ($user === null) {
         return false;
     }
-    return user_is_admin($user) || (int) ($user['member_id'] ?? 0) === (int) ($survey['created_by'] ?? -1);
+    // created_by is a member; a user without a member never matches
+    return user_is_admin($user) || ($user['member_id'] ?? null) === (int) ($survey['created_by'] ?? -1);
 }
 
 /**

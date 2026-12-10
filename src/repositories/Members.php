@@ -37,7 +37,7 @@ final class Members
 
     public static function findByEmail(string $email): ?array
     {
-        $stmt = db()->prepare('SELECT id, email, display_name, is_admin, create_surveys_allowed, status, created_by, claimed_at
+        $stmt = db()->prepare('SELECT id, email, display_name, is_admin, create_surveys_allowed, status, created_by
             FROM members WHERE email = ?');
         $stmt->execute([self::normalizeEmail($email)]);
         $row = $stmt->fetch();
@@ -48,19 +48,20 @@ final class Members
     public static function findByEmailForUpdate(string $email): ?array
     {
         self::assertInTransaction();
-        $stmt = db()->prepare('SELECT id, email, display_name, is_admin, create_surveys_allowed, status, created_by, claimed_at
+        $stmt = db()->prepare('SELECT id, email, display_name, is_admin, create_surveys_allowed, status, created_by
             FROM members WHERE email = ? FOR UPDATE');
         $stmt->execute([self::normalizeEmail($email)]);
         $row = $stmt->fetch();
         return is_array($row) ? self::cast($row) : null;
     }
 
-    /** One member by id, with 'has_account' (a users row exists); null if unknown. */
+    /** One member by id, with 'has_account' (a users row with the same address exists) and
+     * 'registered_at' (when that account was created); null if unknown. */
     public static function findById(int $id): ?array
     {
         $stmt = db()->prepare('SELECT m.id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status,
-                m.created_by, m.claimed_at, m.created_at, (u.id IS NOT NULL) AS has_account
-            FROM members m LEFT JOIN users u ON u.member_id = m.id WHERE m.id = ?');
+                m.created_by, m.created_at, (u.id IS NOT NULL) AS has_account, u.created_at AS registered_at
+            FROM members m LEFT JOIN users u ON u.email = m.email WHERE m.id = ?');
         $stmt->execute([$id]);
         $row = $stmt->fetch();
         return is_array($row) ? self::cast($row) : null;
@@ -71,7 +72,7 @@ final class Members
     /** Admin flag set, active, no account yet. */
     public static function countPendingAdmins(): int
     {
-        return (int) db()->query("SELECT COUNT(*) FROM members m LEFT JOIN users u ON u.member_id = m.id
+        return (int) db()->query("SELECT COUNT(*) FROM members m LEFT JOIN users u ON u.email = m.email
             WHERE m.is_admin = 1 AND m.status = 'active' AND u.id IS NULL")->fetchColumn();
     }
 
@@ -82,7 +83,7 @@ final class Members
                 SUM(u.id IS NOT NULL) AS registered,
                 SUM(m.is_admin = 1 AND m.status = 'active' AND u.id IS NULL) AS pending_admins,
                 SUM(m.create_surveys_allowed = 1 OR m.is_admin = 1) AS creators
-            FROM members m LEFT JOIN users u ON u.member_id = m.id")->fetch();
+            FROM members m LEFT JOIN users u ON u.email = m.email")->fetch();
         return array_map(static fn ($v): int => (int) $v, is_array($row) ? $row : []);
     }
 
@@ -98,8 +99,8 @@ final class Members
         [$where, $params] = self::searchClause($search);
         // ints are cast and written into the statement: LIMIT cannot take the strings PDO binds here
         $stmt = db()->prepare('SELECT m.id, m.email, m.display_name, m.is_admin, m.create_surveys_allowed, m.status,
-                m.created_by, m.claimed_at, m.created_at, (u.id IS NOT NULL) AS has_account
-            FROM members m LEFT JOIN users u ON u.member_id = m.id' . $where
+                m.created_by, m.created_at, (u.id IS NOT NULL) AS has_account, u.created_at AS registered_at
+            FROM members m LEFT JOIN users u ON u.email = m.email' . $where
             . ' ORDER BY m.email ASC LIMIT ' . (int) $perPage . ' OFFSET ' . (int) $offset);
         $stmt->execute($params);
         return array_map(static function (array $row): array {
@@ -128,14 +129,14 @@ final class Members
     }
 
     /**
-     * Delete a member who never got an account (claimed_at is NULL and no
-     * users row). Returns false, changing nothing, for anybody else or an
-     * unknown id. The profile goes with it; audit entries stay.
+     * Delete a member nobody has signed up as (no users row with the same address). Returns
+     * false, changing nothing, for anybody else or an unknown id. The profile goes with it;
+     * audit entries stay.
      */
-    public static function deleteUnclaimed(int $id): bool
+    public static function deleteWithoutAccount(int $id): bool
     {
-        $stmt = db()->prepare('DELETE FROM members WHERE id = ? AND claimed_at IS NULL
-            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.member_id = members.id)');
+        $stmt = db()->prepare('DELETE FROM members WHERE id = ?
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.email = members.email)');
         $stmt->execute([$id]);
         return $stmt->rowCount() === 1;
     }
@@ -216,14 +217,6 @@ final class Members
             ->execute([$allowed ? 1 : 0, db_now(), $id]);
     }
 
-    /** Record that the member now has an account (only the first time). */
-    public static function markClaimed(int $id): void
-    {
-        $now = db_now();
-        db()->prepare('UPDATE members SET claimed_at = ?, updated_at = ? WHERE id = ? AND claimed_at IS NULL')
-            ->execute([$now, $now, $id]);
-    }
-
     /**
      * Grant or revoke the admin flag. Revoking is guarded: it never removes
      * the last active admin who has an account (LastAdminException).
@@ -263,7 +256,7 @@ final class Members
         if ($lock) {
             self::assertInTransaction();
         }
-        $stmt = db()->prepare("SELECT m.id FROM members m JOIN users u ON u.member_id = m.id
+        $stmt = db()->prepare("SELECT m.id FROM members m JOIN users u ON u.email = m.email
             WHERE m.is_admin = 1 AND m.status = 'active'" . ($lock ? ' FOR UPDATE' : ''));
         $stmt->execute();
         return count($stmt->fetchAll(PDO::FETCH_COLUMN));
@@ -281,7 +274,7 @@ final class Members
         }
         try {
             $stmt = db()->prepare('SELECT m.id, m.is_admin, m.status, u.id AS user_id
-                FROM members m LEFT JOIN users u ON u.member_id = m.id
+                FROM members m LEFT JOIN users u ON u.email = m.email
                 WHERE m.id = ? FOR UPDATE');
             $stmt->execute([$id]);
             $target = $stmt->fetch();

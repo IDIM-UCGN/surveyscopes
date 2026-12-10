@@ -46,7 +46,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($error === null) {
         try {
             db()->beginTransaction();
-            $id = Members::create($email, $isAdmin, (int) $user['member_id'], $name, $createSurveys);
+            $id = Members::create($email, $isAdmin, acting_member_id($user), $name, $createSurveys);
             $filled = array_keys(array_filter($profile, static fn (?string $v): bool => $v !== null));
             if ($filled !== []) {
                 MemberProfiles::upsert($id, $profile);
@@ -72,8 +72,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    audit_member_created((int) $user['member_id'], $id, $isAdmin, $createSurveys);
-    audit_profile_changed((int) $user['member_id'], $id, $filled);
+    audit_member_created(acting_member_id($user), $id, $isAdmin, $createSurveys);
+    audit_profile_changed(acting_member_id($user), $id, $filled);
     flash('notice', 'members.added');
     header('Location: ' . url('admin/member') . '?id=' . $id, true, 303);
     exit;

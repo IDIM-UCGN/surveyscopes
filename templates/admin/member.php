@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 $action = url('admin/member') . '?id=' . (int) $member['id'];
 // Deleting is offered only for a member who never registered (the server checks again).
-$deletable = !$member['has_account'] && $member['claimed_at'] === null;
+$deletable = !$member['has_account'];
 ?>
 <main class="container py-5">
     <div class="row justify-content-center">
@@ -26,7 +26,7 @@ $deletable = !$member['has_account'] && $member['claimed_at'] === null;
                 <dt class="col-sm-4"><?= t('members.col_state') ?></dt>
                 <dd class="col-sm-8"><?= t('members.state.' . Members::state($member)) ?></dd>
                 <dt class="col-sm-4"><?= t('members.claimed_at') ?></dt>
-                <dd class="col-sm-8"><?= $member['claimed_at'] !== null ? e((string) $member['claimed_at']) . ' UTC' : t('members.not_claimed') ?></dd>
+                <dd class="col-sm-8"><?= $member['registered_at'] !== null ? e((string) $member['registered_at']) . ' UTC' : t('members.not_claimed') ?></dd>
                 <dt class="col-sm-4"><?= t('members.created_at') ?></dt>
                 <dd class="col-sm-8"><?= e((string) $member['created_at']) ?> UTC</dd>
             </dl>

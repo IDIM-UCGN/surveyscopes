@@ -49,6 +49,13 @@ function test_db_allowed(string $name, ?string $confirm): bool
         || ($confirm !== null && $confirm !== '' && hash_equals($name, $confirm));
 }
 
+/** An account for an existing member: a users row with the member's address and name (membership is found by address). */
+function test_account_for(int $memberId, string $passwordHash): int
+{
+    $m = Members::findById($memberId) ?? throw new LogicException('no such member');
+    return Users::create((string) $m['email'], $m['display_name'], $passwordHash);
+}
+
 /** Register and run one test; an uncaught exception fails it. */
 function test(string $name, callable $fn): void
 {

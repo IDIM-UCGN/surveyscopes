@@ -13,7 +13,7 @@ $menuName = user_label($headerUser);
 <details class="user-menu">
     <summary class="user-chip" title="<?= t('menu.account') ?>"><span class="avatar" aria-hidden="true"><?= e(user_initials($headerUser)) ?></span><span class="user-chip-name"><?= e($menuName) ?></span></summary>
     <div class="user-menu-list">
-        <div class="user-menu-who"><b><?= e($menuName) ?></b><small><?= t(user_is_admin($headerUser) ? 'menu.role_admin' : 'menu.role_member') ?></small></div>
+        <div class="user-menu-who"><b><?= e($menuName) ?></b><small><?= t(user_is_admin($headerUser) ? 'menu.role_admin' : ($headerUser['member_id'] !== null ? 'menu.role_member' : 'menu.role_user')) ?></small></div>
         <ul class="list-unstyled mb-0">
 <?php if (user_is_admin($headerUser)): ?>
             <li><a href="<?= e(url('admin')) ?>"><?= t('admin.title') ?></a></li>
