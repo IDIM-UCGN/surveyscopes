@@ -921,13 +921,13 @@ test('migration 0007: the title list is enforced by the database on both engines
         return $id;
     })();
 
-    // accepted: NULL, empty and the three titles
-    foreach ([null, '', 'Prof. Dr. med.', 'PD Dr.', 'Dr. med.'] as $n => $title) {
+    // accepted: NULL, empty and every listed title (the CHECK and MemberProfiles::TITLES must agree)
+    foreach (array_merge([null, ''], MemberProfiles::TITLES) as $n => $title) {
         $make('title-ok' . $n . '@example.org', $title);
     }
-    ok(true, 'NULL, empty and the three titles are accepted');
+    ok(true, 'NULL, empty and the listed titles are accepted');
     // refused: anything else, including a different case (the column collation is case-insensitive, the list is not)
-    foreach (['Dr', 'Dr.', 'dr. med.', 'pd dr.', 'Prof.'] as $n => $title) {
+    foreach (['Dr', 'dr.', 'dr. med.', 'pd dr.', 'prof.', 'MSc'] as $n => $title) {
         throws(PDOException::class, fn () => $make('title-bad' . $n . '@example.org', $title), 'refused by the CHECK: ' . $title);
     }
     $check = (int) db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'chk_member_profiles_title'")->fetchColumn();
@@ -1446,7 +1446,10 @@ function purge_test_exists(int $id): bool
 test('migration 0008: columns, keys and the exactly-one-identity check', function (): void {
     purge_test_clear();
     $cols = db()->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'")->fetchAll(PDO::FETCH_COLUMN);
-    ok(in_array('email', $cols, true) && in_array('name', $cols, true) && !in_array('member_id', $cols, true), 'users: email and name, no member_id');
+    ok(in_array('email', $cols, true) && in_array('name', $cols, true), 'users: email and name');
+    // users.member_id stays as an unused, nullable column (no key, no foreign key) until a clean-up migration
+    same('YES', (string) db()->query("SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'member_id'")->fetchColumn(), 'users.member_id: nullable, unused');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'member_id'")->fetchColumn(), 'users.member_id: no key, no foreign key');
     same('0', (string) db()->query("SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'uq_users_email' AND SEQ_IN_INDEX = 1")->fetchColumn(), 'unique email');
     throws(PDOException::class, function (): void {
         Users::create('dup@example.org', 'A', 'x');
@@ -1473,15 +1476,15 @@ test('migration 0008: back-fills an old-schema users table and can be re-run', f
     purge_test_clear();
     $m = Members::create('legacy@example.org', false, null, 'Legacy Name');
     // put the table back into its pre-0008 shape (data included), then forget the migration
+    db()->exec('ALTER TABLE users DROP INDEX uq_users_email');
     db()->exec('ALTER TABLE users MODIFY email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
-    db()->exec('ALTER TABLE users ADD COLUMN member_id INT UNSIGNED NULL');
     db()->exec("INSERT INTO users (email, name, member_id, password_hash, created_at, updated_at) VALUES (NULL, NULL, $m, 'x', NOW(), NOW())");
     db()->exec("DELETE FROM schema_migrations WHERE version = '0008_users_independent'");
     run_migrations(db());
     $u = Users::findByEmail('legacy@example.org');
     same(['legacy@example.org', 'Legacy Name', $m], [$u['email'] ?? null, $u['display_name'] ?? null, $u['member_id'] ?? null], 'email and name copied from the member; resolved by address');
-    $cols = db()->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'")->fetchAll(PDO::FETCH_COLUMN);
-    ok(!in_array('member_id', $cols, true), 'member_id is gone again');
+    same('NO', (string) db()->query("SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'email'")->fetchColumn(), 'email is NOT NULL again');
+    db()->exec('UPDATE users SET member_id = NULL'); // as the application leaves it: unused
     // a second full re-run, when everything is already applied
     db()->exec("DELETE FROM schema_migrations WHERE version = '0008_users_independent'");
     run_migrations(db());
@@ -1578,7 +1581,7 @@ test('Users::purgeUnusedBefore: only old, member-less users without any response
     purge_test_clear();
     [$s, [$q]] = survey_test_open('identified', false, 1);
     $old = purge_test_user('old@example.org', 3);
-    $young = purge_test_user('young@example.org', 1);
+    $young = purge_test_user('young@example.org', 1 / 24);
     $member = purge_test_user('old-member@example.org', 30);
     Members::create('old-member@example.org', false, null);
     $answered = purge_test_user('old-answered@example.org', 400);
@@ -1594,11 +1597,11 @@ test('Users::purgeUnusedBefore: only old, member-less users without any response
     purge_test_clear();
 });
 
-test('Users::purgeUnusedBefore: the age boundary is two days', function (): void {
+test('Users::purgeUnusedBefore: the age boundary is two hours', function (): void {
     purge_test_clear();
-    $just_over = purge_test_user('over@example.org', 2 + 60 / 86400);
-    $just_under = purge_test_user('under@example.org', 2 - 60 / 86400);
-    same(2, Users::UNUSED_DAYS, 'two days');
+    $just_over = purge_test_user('over@example.org', 2 / 24 + 60 / 86400);
+    $just_under = purge_test_user('under@example.org', 2 / 24 - 60 / 86400);
+    same(2, Users::UNUSED_HOURS, 'two hours');
     same(1, Users::purgeUnused(), 'one deleted');
     same([false, true], [purge_test_exists($just_over), purge_test_exists($just_under)], 'a minute over goes, a minute under stays');
     purge_test_clear();
@@ -1692,7 +1695,7 @@ test('Users::purgeUnusedBefore: a response still uncommitted on another connecti
 test('purging unused users: the CLI tool and the opportunistic trigger', function (): void {
     purge_test_clear();
     $old = purge_test_user('cli-old@example.org', 4);
-    $young = purge_test_user('cli-young@example.org', 0.5);
+    $young = purge_test_user('cli-young@example.org', 0.5 / 24);
     $out = shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(SS_ROOT . '/tools/purge-users.php') . ' 2>&1');
     same("1 unused user(s) deleted.\n", $out, 'the tool reports the count');
     same([false, true], [purge_test_exists($old), purge_test_exists($young)], 'and deleted the old one only');

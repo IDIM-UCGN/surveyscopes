@@ -95,7 +95,7 @@ final class Users
     }
 
     /** How long an unused basic user stays (days after creation). */
-    public const UNUSED_DAYS = 2;
+    public const UNUSED_HOURS = 2;
 
     /**
      * Delete basic users nobody uses: created before $cutoff (UTC 'Y-m-d H:i:s'), no member with
@@ -144,10 +144,10 @@ final class Users
         return $deleted;
     }
 
-    /** purgeUnusedBefore() with the standard age: UNUSED_DAYS days. */
+    /** purgeUnusedBefore() with the standard age: UNUSED_HOURS hours (maintainer decision, 10.12.2026). */
     public static function purgeUnused(array &$stats = []): int
     {
-        return self::purgeUnusedBefore(gmdate('Y-m-d H:i:s', time() - self::UNUSED_DAYS * 86400), $stats);
+        return self::purgeUnusedBefore(gmdate('Y-m-d H:i:s', time() - self::UNUSED_HOURS * 3600), $stats);
     }
 
     private static function cast(array $row): array

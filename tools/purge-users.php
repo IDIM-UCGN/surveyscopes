@@ -7,7 +7,7 @@ declare(strict_types=1);
  *
  *   php tools/purge-users.php
  *
- * A users row (a signed-in identity that is not a member) is deleted two days after it was
+ * A users row (a signed-in identity that is not a member) is deleted two hours after it was
  * created if no member has the same e-mail address and no response refers to it. One response
  * keeps it for good. The site does this by itself, now and then, while people register and sign
  * in; this tool is for operators who have a real scheduler and want it done on a clock, for

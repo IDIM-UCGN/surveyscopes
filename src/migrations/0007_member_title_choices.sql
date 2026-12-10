@@ -1,4 +1,4 @@
--- member_profiles.title becomes a short list: empty, or one of three academic titles.
+-- member_profiles.title becomes a short list: empty, or one of the academic titles below.
 -- The titles are used as written in every language (MemberProfiles::TITLES has the same list).
 --
 -- Rows from before this migration may hold other free text. Nothing is thrown away: such a
@@ -19,7 +19,7 @@ SET notes = CASE
     END,
     title = NULL
 WHERE title IS NOT NULL
-  AND title COLLATE utf8mb4_bin NOT IN ('', 'Prof. Dr. med.', 'PD Dr.', 'Dr. med.');
+  AND title COLLATE utf8mb4_bin NOT IN ('', 'Prof. Dr. med.', 'Prof. Dr.', 'Prof.', 'PD Dr. med.', 'PD Dr.', 'Dr. med.', 'Dr.', 'Dipl.-Ing.', 'M.Sc.', 'B.Sc.');
 
 ALTER TABLE member_profiles ADD CONSTRAINT chk_member_profiles_title
-    CHECK (title IS NULL OR title COLLATE utf8mb4_bin IN ('', 'Prof. Dr. med.', 'PD Dr.', 'Dr. med.'));
+    CHECK (title IS NULL OR title COLLATE utf8mb4_bin IN ('', 'Prof. Dr. med.', 'Prof. Dr.', 'Prof.', 'PD Dr. med.', 'PD Dr.', 'Dr. med.', 'Dr.', 'Dipl.-Ing.', 'M.Sc.', 'B.Sc.'));

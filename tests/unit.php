@@ -202,14 +202,14 @@ test('MemberProfiles::clean: cleaning without format rules; notes keep line brea
 });
 
 test('MemberProfiles::clean: the title is one of the list, or empty', function (): void {
-    same(['Prof. Dr. med.', 'PD Dr.', 'Dr. med.'], MemberProfiles::TITLES, 'the three titles, as written');
+    same(['Prof. Dr. med.', 'Prof. Dr.', 'Prof.', 'PD Dr. med.', 'PD Dr.', 'Dr. med.', 'Dr.', 'Dipl.-Ing.', 'M.Sc.', 'B.Sc.'], MemberProfiles::TITLES, 'the titles, as written');
     foreach (MemberProfiles::TITLES as $title) {
         same($title, MemberProfiles::clean('title', $title), 'accepted: ' . $title);
     }
     same('PD Dr.', MemberProfiles::clean('title', '  PD   Dr. '), 'white space is cleaned first');
     same(null, MemberProfiles::clean('title', ''), 'empty is no title (stored as NULL)');
     same(null, MemberProfiles::clean('title', null), 'null too');
-    foreach (['Dr', 'Dr.', 'dr. med.', 'PD DR.', 'Prof.', 'Professor', 'Dr. med. dent.'] as $other) {
+    foreach (['Dr', 'dr.', 'dr. med.', 'PD DR.', 'prof.', 'Professor', 'Dr. med. dent.', 'MSc', 'Dipl.-Psych.'] as $other) {
         throws(InvalidArgumentException::class, fn () => MemberProfiles::clean('title', $other), 'refused: ' . $other);
     }
     same('Dr', MemberProfiles::clean('occupation', 'Dr'), 'other fields stay free text');

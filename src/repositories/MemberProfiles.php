@@ -28,7 +28,7 @@ final class MemberProfiles
      * The values the title can take (besides empty). Used as written in every language; the
      * same list is in the CHECK of migration 0007 (change both together).
      */
-    public const TITLES = ['Prof. Dr. med.', 'PD Dr.', 'Dr. med.'];
+    public const TITLES = ['Prof. Dr. med.', 'Prof. Dr.', 'Prof.', 'PD Dr. med.', 'PD Dr.', 'Dr. med.', 'Dr.', 'Dipl.-Ing.', 'M.Sc.', 'B.Sc.'];
 
     /** Characters; the columns are VARCHAR(255). */
     public const LINE_MAX = 255;
