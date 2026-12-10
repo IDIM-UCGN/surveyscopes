@@ -58,12 +58,7 @@ $deletable = !$member['has_account'] && $member['claimed_at'] === null;
                 </div>
 
                 <h2 class="h5"><?= t('members.profile') ?></h2>
-<?php foreach (MemberProfiles::LINE_FIELDS as $field): ?>
-                <div class="mb-3">
-                    <label class="form-label" for="profile-<?= e($field) ?>"><?= t('members.profile.' . $field) ?></label>
-                    <input class="form-control" type="text" id="profile-<?= e($field) ?>" name="profile_<?= e($field) ?>" value="<?= e($profile[$field]) ?>" maxlength="255" autocomplete="off">
-                </div>
-<?php endforeach; ?>
+<?php require __DIR__ . '/../partials/profile-line-fields.php'; ?>
                 <div class="mb-4">
                     <label class="form-label" for="profile-notes"><?= t('members.profile.notes') ?></label>
                     <textarea class="form-control" id="profile-notes" name="profile_notes" rows="4" maxlength="5000"><?= e($profile['notes']) ?></textarea>

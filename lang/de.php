@@ -127,6 +127,8 @@ return [
     'members.profile.affiliation' => 'Institution',
     'members.profile.department' => 'Abteilung',
     'members.profile.title' => 'Titel',
+    'members.profile.title_none' => '– keiner –',
+    'members.profile.title_legacy' => 'nicht in der Liste',
     'members.profile.occupation' => 'Tätigkeit',
     'members.profile.city' => 'Stadt',
     'members.profile.country' => 'Land',

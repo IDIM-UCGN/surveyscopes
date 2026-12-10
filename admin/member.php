@@ -48,15 +48,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if (!in_array($status, Members::STATUSES, true)) {
         $fail('members.invalid_status');
     }
+    $oldProfile = MemberProfiles::find($id) ?? array_fill_keys(MemberProfiles::FIELDS, null);
     $profile = [];
     try {
         foreach (MemberProfiles::FIELDS as $field) {
-            $profile[$field] = MemberProfiles::clean($field, $typed['profile'][$field]);
+            // A title from before the list existed (not in TITLES) is kept if the form sends it back unchanged.
+            $keepsOldTitle = $field === 'title' && $oldProfile['title'] !== null && $typed['profile']['title'] === $oldProfile['title'];
+            $profile[$field] = $keepsOldTitle ? $oldProfile['title'] : MemberProfiles::clean($field, $typed['profile'][$field]);
         }
     } catch (InvalidArgumentException) {
         $fail('members.invalid_profile');
     }
-    $oldProfile = MemberProfiles::find($id) ?? array_fill_keys(MemberProfiles::FIELDS, null);
     $changedFields = array_values(array_filter(MemberProfiles::FIELDS, static fn (string $f): bool => $profile[$f] !== $oldProfile[$f]));
 
     // All changes or none: a refused one (the last admin) undoes the others.

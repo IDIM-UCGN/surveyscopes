@@ -940,6 +940,87 @@ test('HTTP: add a member', function (): void {
 
 });
 
+test('HTTP: add a member with profile fields; the title is a list on both pages', function (): void {
+    [$jar, $adminId] = http_admin_session('mp-admin@example.org');
+    $form = http_request('GET', '/en/admin/member-add', [], $jar);
+    $html = $form['body'];
+    $csrf = http_csrf($html);
+    foreach (['affiliation', 'department', 'title', 'occupation', 'city', 'country', 'orcid'] as $field) {
+        ok(str_contains($html, 'name="profile_' . $field . '"'), 'the add page has ' . $field);
+    }
+    ok(!str_contains($html, 'profile_notes'), 'but not the notes');
+    ok(str_contains($html, '<select class="form-select" id="profile-title" name="profile_title">'), 'title is a select');
+    foreach (['Prof. Dr. med.', 'PD Dr.', 'Dr. med.'] as $title) {
+        ok(str_contains($html, '<option value="' . $title . '">' . $title . '</option>'), 'option: ' . $title);
+    }
+    ok(str_contains($html, '<option value="" selected>'), 'nothing chosen by default');
+    ok(str_contains(http_request('GET', '/de/admin/member-add', [], $jar)['body'], '<option value="PD Dr.">PD Dr.</option>'), 'the titles are the same in German');
+
+    // all fields
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'mp-full@example.org', 'name' => 'Fiona Full',
+        'profile_affiliation' => ' Uni  Köln ', 'profile_department' => 'IDIM', 'profile_title' => 'PD Dr.', 'profile_occupation' => 'Researcher',
+        'profile_city' => 'Köln', 'profile_country' => 'Germany', 'profile_orcid' => '0000-0002-1825-0097', 'profile_notes' => 'must be ignored here'], $jar);
+    $m = Members::findByEmail('mp-full@example.org');
+    same([303, '/en/admin/member?id=' . $m['id']], [$r['status'], http_location($r)], 'created, redirected to the member page');
+    $p = MemberProfiles::find($m['id']);
+    same(['Uni Köln', 'IDIM', 'PD Dr.', 'Researcher', 'Köln', 'Germany', '0000-0002-1825-0097', null],
+        [$p['affiliation'], $p['department'], $p['title'], $p['occupation'], $p['city'], $p['country'], $p['orcid'], $p['notes']], 'profile stored and cleaned; notes not taken from the add form');
+    $log = http_audit($m['id']);
+    same(['member_created', ['is_admin' => false, 'create_surveys_allowed' => false], $adminId], $log[0], 'audit: created');
+    same(['profile_changed', ['fields' => ['affiliation', 'department', 'title', 'occupation', 'city', 'country', 'orcid']], $adminId], $log[1], 'audit: profile fields by name only');
+    $edit = http_request('GET', '/en/admin/member?id=' . $m['id'], [], $jar)['body'];
+    ok(str_contains($edit, '<option value="PD Dr." selected>PD Dr.</option>'), 'the edit page preselects the stored title');
+    ok(str_contains($edit, 'name="profile_notes"'), 'the edit page still has the notes');
+
+    // none of them: no profile row, no profile audit entry
+    http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'mp-none@example.org', 'profile_title' => '', 'profile_city' => '  '], $jar);
+    $none = Members::findByEmail('mp-none@example.org');
+    same(null, MemberProfiles::find($none['id']), 'no profile row when nothing was filled in');
+    same(1, count(http_audit($none['id'])), 'only the creation is logged');
+
+    // refused: a title outside the list, a too long field; nothing is created, what was typed comes back
+    foreach (['mp-badtitle@example.org' => ['profile_title' => 'Dr'], 'mp-long@example.org' => ['profile_country' => str_repeat('x', 256)]] as $email => $extra) {
+        $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => $email, 'profile_city' => 'Bonn'] + $extra, $jar);
+        same([303, '/en/admin/member-add'], [$r['status'], http_location($r)], 'refused with PRG: ' . $email);
+        same(null, Members::findByEmail($email), 'nothing created');
+        $again = http_request('GET', '/en/admin/member-add', [], $jar)['body'];
+        ok(str_contains((string) http_alert($again), 'profile field'), 'error shown');
+        ok(str_contains($again, 'name="profile_city" value="Bonn"'), 'the typed city is kept');
+    }
+    same(400, http_request('POST', '/en/admin/member-add', ['email' => 'mp-nocsrf@example.org', 'profile_title' => 'PD Dr.'], $jar)['status'], 'CSRF is still required');
+
+    // a duplicate address creates no profile for anybody
+    $before = (int) db()->query('SELECT COUNT(*) FROM member_profiles')->fetchColumn();
+    http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'mp-full@example.org', 'profile_city' => 'Elsewhere'], $jar);
+    same($before, (int) db()->query('SELECT COUNT(*) FROM member_profiles')->fetchColumn(), 'a duplicate address stores no profile');
+    same('Köln', MemberProfiles::find($m['id'])['city'], 'and does not touch the existing one');
+
+    // edit page: a title is chosen from the list; one from before the list is shown, kept if unchanged, never dropped silently
+    $path = '/en/admin/member?id=' . $m['id'];
+    $save = fn (string $title, array &$jar) => http_request('POST', $path, ['_csrf' => http_csrf(http_request('GET', $path, [], $jar)['body']), 'action' => 'save',
+        'status' => 'active', 'profile_title' => $title, 'profile_city' => 'Köln'], $jar);
+    $save('Prof. Dr. med.', $jar);
+    same('Prof. Dr. med.', MemberProfiles::find($m['id'])['title'], 'changed in the list');
+    $save('Professor', $jar);
+    same('Prof. Dr. med.', MemberProfiles::find($m['id'])['title'], 'a value outside the list is refused');
+    ok(str_contains((string) http_alert(http_request('GET', $path, [], $jar)['body']), 'profile field'), 'with a message');
+    $save('', $jar);
+    same(null, MemberProfiles::find($m['id'])['title'], 'cleared');
+
+    db()->exec('ALTER TABLE member_profiles DROP CONSTRAINT chk_member_profiles_title');
+    try {
+        db()->prepare('UPDATE member_profiles SET title = ? WHERE member_id = ?')->execute(['Dr', $m['id']]);
+        $page = http_request('GET', $path, [], $jar)['body'];
+        ok(str_contains($page, '<option value="Dr" selected>Dr (not in the list)</option>'), 'an old title is shown, selected, and marked');
+        $r = $save('Dr', $jar);
+        same(303, $r['status'], 'saving the page unchanged works');
+        same('Dr', MemberProfiles::find($m['id'])['title'], 'the old title is kept, not dropped');
+        $save('Dr. med.', $jar);
+        same('Dr. med.', MemberProfiles::find($m['id'])['title'], 'it can be replaced by a title from the list');
+    } finally {
+        db()->exec("ALTER TABLE member_profiles ADD CONSTRAINT chk_member_profiles_title CHECK (title IS NULL OR title COLLATE utf8mb4_bin IN ('', 'Prof. Dr. med.', 'PD Dr.', 'Dr. med.'))");
+    }
+});
 test('HTTP: edit a member; the audit log gets one entry per real change', function (): void {
     [$jar, $adminId] = http_admin_session('me-admin@example.org');
     $id = Members::create('me-target@example.org', false, $adminId, 'Old Name');

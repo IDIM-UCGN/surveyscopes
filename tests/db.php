@@ -925,6 +925,54 @@ test('Members::create sets the flags and the creator at creation time', function
     same(null, $m['claimed_at'], 'not claimed');
 });
 
+test('migration 0007: the title list is enforced by the database on both engines; old titles move to the notes', function (): void {
+    $insert = db()->prepare('INSERT INTO member_profiles (member_id, title, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
+    $now = db_now();
+    $make = fn (string $email, ?string $title, ?string $notes = null): int => (function () use ($insert, $email, $title, $notes, $now): int {
+        $id = Members::create($email, false, null);
+        $insert->execute([$id, $title, $notes, $now, $now]);
+        return $id;
+    })();
+
+    // accepted: NULL, empty and the three titles
+    foreach ([null, '', 'Prof. Dr. med.', 'PD Dr.', 'Dr. med.'] as $n => $title) {
+        $make('title-ok' . $n . '@example.org', $title);
+    }
+    ok(true, 'NULL, empty and the three titles are accepted');
+    // refused: anything else, including a different case (the column collation is case-insensitive, the list is not)
+    foreach (['Dr', 'Dr.', 'dr. med.', 'pd dr.', 'Prof.'] as $n => $title) {
+        throws(PDOException::class, fn () => $make('title-bad' . $n . '@example.org', $title), 'refused by the CHECK: ' . $title);
+    }
+    $check = (int) db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'chk_member_profiles_title'")->fetchColumn();
+    same(1, $check, 'one constraint of that name');
+
+    // data from before the migration: take the constraint away, add old rows, apply the migration again
+    db()->exec('ALTER TABLE member_profiles DROP CONSTRAINT chk_member_profiles_title');
+    $a = $make('title-old-a@example.org', 'Dr');
+    $b = $make('title-old-b@example.org', 'Dr', "Existing note\nsecond line");
+    $c = $make('title-old-c@example.org', 'PD Dr.', 'untouched');
+    $d = $make('title-old-d@example.org', 'dr. med.'); // wrong case: not in the list as written
+    $e = $make('title-old-e@example.org', '');
+    db()->exec("DELETE FROM schema_migrations WHERE version = '0007_member_title_choices'");
+    run_migrations(db());
+    $row = fn (int $id): array => db()->query('SELECT title, notes FROM member_profiles WHERE member_id = ' . $id)->fetch();
+    same([null, 'Former title: Dr'], array_values($row($a)), 'an old title moves to the notes, the title is cleared');
+    same([null, "Existing note\nsecond line\nFormer title: Dr"], array_values($row($b)), 'appended to existing notes');
+    same(['PD Dr.', 'untouched'], array_values($row($c)), 'a title from the list is left alone');
+    same([null, 'Former title: dr. med.'], array_values($row($d)), 'the wrong case counts as outside the list and is kept in the notes');
+    same(['', null], array_values($row($e)), 'an empty title is left alone');
+    same(1, (int) db()->query("SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'chk_member_profiles_title'")->fetchColumn(), 'the constraint is back');
+    throws(PDOException::class, fn () => $make('title-after@example.org', 'Dr'), 'and refuses old-style titles again');
+
+    // a half-applied run (everything done, not recorded) can be repeated
+    db()->exec("DELETE FROM schema_migrations WHERE version = '0007_member_title_choices'");
+    run_migrations(db());
+    same(1, (int) db()->query("SELECT COUNT(*) FROM schema_migrations WHERE version = '0007_member_title_choices'")->fetchColumn(), 'applied again without error');
+    same([null, 'Former title: Dr'], array_values($row($a)), 'and without moving anything twice');
+    db()->exec('DELETE FROM member_profiles');
+    db()->exec("DELETE FROM members WHERE email LIKE 'title-%'");
+});
+
 test('MemberProfiles: find, upsert, partial updates', function (): void {
     $id = Members::create('prof@example.org', false, null);
     same(null, MemberProfiles::find($id), 'no profile yet');
