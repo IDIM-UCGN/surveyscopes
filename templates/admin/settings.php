@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * @var string $siteName @var string $mailFrom (admin setting, '' = none)
+ * @var string $siteNameField @var string $schemeChosen @var string $mailFrom (admin setting, '' = none)
  * @var string $configFrom (config mail.from) @var ?string $effectiveFrom
  * @var bool $surveysEnabled @var string $logoUrl @var bool $hasLogo
  * @var ?string $error @var ?string $notice
@@ -26,7 +26,7 @@ declare(strict_types=1);
                 <input type="hidden" name="action" value="save">
                 <div class="mb-3">
                     <label class="form-label" for="settings-site-name"><?= t('settings.site_name') ?></label>
-                    <input class="form-control" type="text" id="settings-site-name" name="site_name" value="<?= e($siteName) ?>" maxlength="100" required>
+                    <input class="form-control" type="text" id="settings-site-name" name="site_name" value="<?= e($siteNameField) ?>" maxlength="100" required>
                     <div class="form-text"><?= t('settings.site_name_help') ?></div>
                 </div>
                 <div class="mb-3">
@@ -43,6 +43,16 @@ declare(strict_types=1);
                     <input class="form-control" type="file" id="settings-logo" name="logo" accept="image/png,image/jpeg,image/webp">
                     <div class="form-text"><?= t('settings.logo_help') ?></div>
                 </div>
+                <fieldset class="mb-3">
+                    <legend class="form-label fs-6"><?= t('settings.color_scheme') ?></legend>
+<?php foreach (SS_COLOR_SCHEMES as $scheme): ?>
+                    <div class="form-check form-check-inline">
+                        <input class="form-check-input" type="radio" name="color_scheme" id="scheme-<?= e($scheme) ?>" value="<?= e($scheme) ?>"<?= $scheme === $schemeChosen ? ' checked' : '' ?>>
+                        <label class="form-check-label" for="scheme-<?= e($scheme) ?>"><?= t('settings.scheme.' . $scheme) ?></label>
+                    </div>
+<?php endforeach; ?>
+                    <div class="form-text"><?= t('settings.color_scheme_help') ?></div>
+                </fieldset>
                 <div class="form-check mb-3">
                     <input class="form-check-input" type="checkbox" id="settings-surveys" name="show_survey_list" value="1"<?= $surveysEnabled ? ' checked' : '' ?>>
                     <label class="form-check-label" for="settings-surveys"><?= t('settings.surveys_page') ?></label>

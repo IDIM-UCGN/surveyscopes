@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * @var array $survey @var string $locale @var array $translations @var string $title @var string $description
+ * @var array $survey @var string $locale @var array $translations @var string $title @var string $translationDescription
  * @var list<array> $questions @var ?array $typed (what was typed in the questions form, if it was refused)
  * @var string $selfBase @var ?string $error @var ?string $notice
  */
@@ -98,16 +98,19 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="save_translation">
                 <h2 class="h6 fw-semibold mb-3"><?= t('survey.texts') ?></h2>
+<?php if ($locale === $default): ?>
+                <?= required_legend() ?>
+<?php endif; ?>
 <?php if ($locale !== $default): ?>
                 <p class="form-text"><?= t('survey.texts_fallback_help', ['{language}' => locale_name($default)]) ?></p>
 <?php endif; ?>
                 <div class="mb-3">
-                    <label class="form-label" for="survey-title"><?= t('survey.title_field') ?></label>
+                    <label class="form-label" for="survey-title"><?= t('survey.title_field') ?><?= $locale === $default ? required_mark() : '' ?></label>
                     <input class="form-control" type="text" id="survey-title" name="title" value="<?= e($title) ?>" maxlength="<?= Surveys::TITLE_MAX ?>" lang="<?= e($locale) ?>"<?= $locale === $default ? ' required' : '' ?>>
                 </div>
                 <div class="mb-3">
                     <label class="form-label" for="survey-description"><?= t('survey.description_field') ?></label>
-                    <textarea class="form-control" id="survey-description" name="description" rows="4" maxlength="<?= Surveys::DESCRIPTION_MAX ?>" lang="<?= e($locale) ?>"><?= e($description) ?></textarea>
+                    <textarea class="form-control" id="survey-description" name="description" rows="4" maxlength="<?= Surveys::DESCRIPTION_MAX ?>" lang="<?= e($locale) ?>"><?= e($translationDescription) ?></textarea>
                     <div class="form-text"><?= t('survey.description_help') ?></div>
                 </div>
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
@@ -117,6 +120,9 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="save_questions">
                 <h2 class="h6 fw-semibold mb-3"><?= t('survey.questions') ?></h2>
+<?php if ($locale === $default && $questions !== []): ?>
+                <?= required_legend() ?>
+<?php endif; ?>
 <?php if ($questions === []): ?>
                 <p class="text-body-secondary"><?= t('survey.questions_none') ?></p>
 <?php else: ?>
@@ -125,7 +131,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                         <thead>
                             <tr>
                                 <th scope="col"><?= t('survey.position') ?></th>
-                                <th scope="col"><?= t('survey.prompt') ?></th>
+                                <th scope="col"><?= t('survey.prompt') ?><?= $locale === $default ? required_mark() : '' ?></th>
                                 <th scope="col"><?= t('survey.required') ?></th>
                                 <th scope="col"><span class="visually-hidden"><?= t('survey.delete_question') ?></span></th>
                             </tr>
@@ -135,7 +141,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                             <tr>
                                 <td><input class="form-control" type="number" min="0" max="<?= Questions::POSITION_MAX ?>" name="q_position[<?= $qid ?>]" value="<?= e($typedValue('position', $qid, $q['position'])) ?>" aria-label="<?= t('survey.position') ?>"></td>
                                 <td>
-                                    <input class="form-control" type="text" name="q_prompt[<?= $qid ?>]" value="<?= e($typedValue('prompt', $qid, $q['prompts'][$locale] ?? '')) ?>" maxlength="<?= Questions::PROMPT_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.prompt') ?>"<?= isset($q['prompts'][$default]) && $locale !== $default ? ' placeholder="' . e($q['prompts'][$default]) . '"' : '' ?>>
+                                    <input class="form-control" type="text" name="q_prompt[<?= $qid ?>]" value="<?= e($typedValue('prompt', $qid, $q['prompts'][$locale] ?? '')) ?>" maxlength="<?= Questions::PROMPT_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.prompt') ?>"<?= $locale === $default ? ' aria-required="true"' : '' ?><?= isset($q['prompts'][$default]) && $locale !== $default ? ' placeholder="' . e($q['prompts'][$default]) . '"' : '' ?>>
 <?php if ($q['answer_count'] > 0): ?>
                                     <div class="form-text"><?= t('survey.question_answered', ['{count}' => (string) $q['answer_count']]) ?></div>
 <?php endif; ?>

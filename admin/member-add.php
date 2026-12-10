@@ -93,8 +93,8 @@ render('admin/member-add', [
     'noFollow' => true,
     'email' => is_string($old['email'] ?? null) ? $old['email'] : '',
     'name' => is_string($old['name'] ?? null) ? $old['name'] : '',
-    'isAdmin' => ($old['is_admin'] ?? false) === true,
-    'createSurveys' => ($old['create_surveys_allowed'] ?? false) === true,
+    'adminChecked' => ($old['is_admin'] ?? false) === true,
+    'surveysChecked' => ($old['create_surveys_allowed'] ?? false) === true,
     'profile' => $oldProfile,
     'error' => is_string($error) ? $error : null,
 ]);

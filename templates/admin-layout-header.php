@@ -50,7 +50,7 @@ $pending = $isAdmin && db_configured() ? Members::countPendingAdmins() : 0;
         <header class="admin-topbar">
             <div class="admin-crumbs"><?= t('admin.nav.manage') ?> / <b><?= e((string) ($pageTitle ?? '')) ?></b></div>
 <?php if ($isAdmin): ?>
-            <form class="admin-search" method="get" action="<?= e(url('admin/members')) ?>" role="search">
+            <form class="admin-search" method="get" action="<?= e(url('admin/search')) ?>" role="search">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
                 <input type="search" name="q" placeholder="<?= t('admin.search') ?>" aria-label="<?= t('admin.search') ?>" maxlength="100">
             </form>

@@ -1881,6 +1881,198 @@ test('HTTP: the survey description is plain text: nothing is parsed, HTML is esc
     ok(!str_contains($edit, 'Formatting:'), 'the edit page no longer promises formatting');
 });
 
+test('HTTP: a fresh "add member" form preselects nothing; typed values come back once, after a failed submission only', function (): void {
+    [$jar] = http_admin_session('fresh-form-admin@example.org');
+    $box = static function (string $body, string $name): ?string {
+        return preg_match('/<input[^>]*name="' . $name . '"[^>]*>/', $body, $m) === 1 ? $m[0] : null;
+    };
+    $form = http_request('GET', '/en/admin/member-add', [], $jar);
+    foreach (['is_admin', 'create_surveys_allowed'] as $name) {
+        $tag = $box($form['body'], $name);
+        ok($tag !== null && !str_contains($tag, 'checked'), 'fresh form: ' . $name . ' is not checked');
+    }
+    // another browser, nothing in its session
+    $other = [];
+    http_login($other, 'fresh-form-admin@example.org');
+    $tag = $box(http_request('GET', '/en/admin/member-add', [], $other)['body'], 'is_admin');
+    ok($tag !== null && !str_contains($tag, 'checked'), 'a second session: not checked either');
+
+    // a failed submission is shown back once ...
+    $csrf = http_csrf($form['body']);
+    http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'not valid', 'name' => 'Typed', 'is_admin' => '1', 'create_surveys_allowed' => '1'], $jar);
+    $again = http_request('GET', '/en/admin/member-add', [], $jar)['body'];
+    ok(str_contains((string) $box($again, 'is_admin'), 'checked') && str_contains((string) $box($again, 'create_surveys_allowed'), 'checked'), 'after a failed submission what was ticked is kept');
+    // ... and does not stay behind
+    $third = http_request('GET', '/en/admin/member-add', [], $jar)['body'];
+    foreach (['is_admin', 'create_surveys_allowed'] as $name) {
+        ok(!str_contains((string) $box($third, $name), 'checked'), 'the next fresh visit: ' . $name . ' is not checked again');
+    }
+
+    // submitting the untouched defaults creates an ordinary member
+    $csrf = http_csrf(http_request('GET', '/en/admin/member-add', [], $jar)['body']);
+    $r = http_request('POST', '/en/admin/member-add', ['_csrf' => $csrf, 'email' => 'defaults-only@example.org', 'name' => ''], $jar);
+    same(303, $r['status'], 'accepted');
+    $m = Members::findByEmail('defaults-only@example.org');
+    same([false, false], [$m['is_admin'] ?? null, $m['create_surveys_allowed'] ?? null], 'a member added with the defaults is no admin and no survey creator');
+});
+
+test('HTTP: the survey edit page shows the survey\'s own description, not the site description', function (): void {
+    seed_setting(db(), 'site_description', 'SITE-WIDE DESCRIPTION', true);
+    [$jar] = http_admin_session('desc-admin@example.org');
+    $survey = http_survey_create($jar, 'Description survey', 'anonymous', true);
+    $id = (int) $survey['id'];
+    $own = 'This text belongs to the survey itself.';
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Description survey', 'description' => $own])), 'description saved');
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    preg_match('#<textarea[^>]*id="survey-description"[^>]*>(.*?)</textarea>#s', $edit, $m);
+    same($own, html_entity_decode($m[1] ?? '', ENT_QUOTES), 'the textarea holds the survey description');
+    ok(!str_contains($m[1] ?? '', 'SITE-WIDE'), 'and not the site description');
+    // saving the page again unchanged keeps the text
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Description survey', 'description' => html_entity_decode($m[1] ?? '', ENT_QUOTES)])), 'saved again unchanged');
+    same($own, Surveys::translations($id)['en']['description'] ?? null, 'the stored description is intact');
+    db()->exec("DELETE FROM settings WHERE setting_key = 'site_description'");
+    settings_all(true);
+});
+
+test('HTTP: required fields carry the asterisk and a legend, exactly where the server enforces them', function (): void {
+    [$jar] = http_admin_session('stars-admin@example.org');
+    $marked = static fn (string $html): int => substr_count($html, 'class="required-mark"');
+    $legend = static fn (string $html): bool => str_contains($html, 'class="required-legend');
+
+    $add = http_request('GET', '/en/admin/member-add', [], $jar)['body'];
+    same(1 + 1, $marked($add), 'member-add: one mark on the email label plus the one in the legend');
+    ok($legend($add) && preg_match('#for="member-email">E-mail[^<]*<span class="required-mark"#', $add) === 1, 'the legend, and the mark on the e-mail label');
+    ok(preg_match('#for="member-name">[^<]*</label>#', $add) === 1, 'the name label has none');
+
+    $sa = http_request('GET', '/en/admin/survey-add', [], $jar)['body'];
+    same(3 + 1, $marked($sa), 'survey-add: title, default language, answer mode, plus the legend');
+    ok($legend($sa), 'with its legend');
+
+    $survey = http_survey_create($jar, 'Stars survey', 'anonymous', true);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'First question', false);
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    // default language: title and the existing prompts are required (plus one legend in each of the two forms)
+    same(2 + 2, $marked($edit), 'survey-edit, default language: title, prompt column, and the two legends');
+    ok(str_contains($edit, 'aria-required="true"'), 'the prompt inputs say so to screen readers');
+    $de = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body'];
+    same(0, $marked($de), 'another language: nothing is required, so no mark and no legend');
+    ok(!$legend($de) && !str_contains($de, 'aria-required'), 'and no legend');
+});
+
+test('HTTP: the "Status" row is gone from the account overview; the language chooser is in both footers', function (): void {
+    [$jar] = http_admin_session('overview-admin@example.org');
+    $page = http_request('GET', '/en/admin', [], $jar)['body'];
+    ok(!str_contains($page, '>Status</dt>'), 'the overview has no Status row');
+    ok(str_contains($page, 'Administrator</dt>'), 'and still the Administrator row');
+    ok(str_contains($page, 'May create surveys'), 'the other rows are still there');
+    $strings = require SS_ROOT . '/lang/en.php';
+    foreach (['admin.status', 'admin.status.active', 'admin.status.disabled'] as $key) {
+        ok(!array_key_exists($key, $strings), $key . ' is removed from the language file');
+    }
+    ok(str_contains($page, 'class="lang-switch'), 'admin layout: language chooser in the footer');
+    ok(str_contains($page, '<footer class="admin-footer">'), 'inside the admin footer');
+    ok(str_contains(http_request('GET', '/en/', [], $jar)['body'], 'class="lang-switch'), 'public layout: still there');
+    // it points at the same page in the other language
+    ok(str_contains($page, 'value="/de/admin"'), 'the German option leads to the same page');
+    same(1, substr_count($page, 'class="lang-switch'), 'only once per page');
+});
+
+test('HTTP: colour scheme: green by default, blue on choice, nothing else saved on a refusal', function (): void {
+    [$jar] = http_admin_session('scheme-admin@example.org');
+    db()->exec("DELETE FROM settings WHERE setting_key = 'color_scheme'");
+    settings_all(true);
+    $form = static function (array &$jar, array $extra = []): array {
+        $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+        return ['_csrf' => http_csrf($page), 'action' => 'save', 'site_name' => site_name(), 'mail_from' => '', 'show_survey_list' => '1'] + $extra;
+    };
+    try {
+        $home = http_request('GET', '/en/', [], $jar)['body'];
+        ok(!str_contains($home, 'data-scheme') && str_contains($home, 'content="#0f8a5f"'), 'default: no attribute, green toolbar colour');
+        ok(str_contains($home, '<link rel="icon" href="/assets/img/logo.svg"'), 'default: the favicon is the green logo');
+        $page = http_request('GET', '/en/admin/settings', [], $jar)['body'];
+        ok(preg_match('#id="scheme-green"[^>]* checked#', $page) === 1 && preg_match('#id="scheme-blue"[^>]* checked#', $page) !== 1, 'the form shows green selected');
+
+        $r = http_request('POST', '/en/admin/settings', $form($jar, ['color_scheme' => 'blue']), $jar);
+        same(303, $r['status'], 'saved');
+        $home = http_request('GET', '/en/', [], $jar)['body'];
+        ok(str_contains($home, '<html lang="en" data-scheme="blue">') && str_contains($home, 'content="#1a4596"'), 'blue: attribute and toolbar colour on the public page');
+        ok(str_contains($home, 'src="/assets/img/logo-blue.svg"'), 'the default logo follows');
+        ok(str_contains($home, '<link rel="icon" href="/assets/img/logo-blue.svg"'), 'and so does the favicon (it is the same SVG)');
+        ok(str_contains(http_request('GET', '/en/admin', [], $jar)['body'], '<link rel="icon" href="/assets/img/logo-blue.svg"'), 'also on administration pages');
+        $visitor = [];
+        ok(str_contains(http_request('GET', '/en/', [], $visitor)['body'], 'data-scheme="blue"'), 'for visitors too');
+        ok(str_contains(http_request('GET', '/en/admin', [], $jar)['body'], 'data-scheme="blue"'), 'and in the administration');
+        ok(preg_match('#id="scheme-blue"[^>]* checked#', http_request('GET', '/en/admin/settings', [], $jar)['body']) === 1, 'the form shows blue selected');
+        same(302, http_request('GET', '/site-logo', [], $visitor)['status'], 'no upload: /site-logo redirects');
+
+        // an unknown value is refused and nothing else in the request is saved
+        $r = http_request('POST', '/en/admin/settings', $form($jar, ['color_scheme' => 'purple', 'site_name' => 'Should Not Stick']), $jar);
+        same(303, $r['status'], 'refused with a redirect');
+        ok(str_contains((string) http_alert(http_request('GET', '/en/admin/settings', [], $jar)['body']), 'colour schemes'), 'with a message');
+        settings_all(true);
+        same('blue', color_scheme(), 'still blue');
+        ok(site_name() !== 'Should Not Stick', 'and the site name was not saved either');
+        // absent field: unchanged
+        http_request('POST', '/en/admin/settings', $form($jar), $jar);
+        settings_all(true);
+        same('blue', color_scheme(), 'a request without the field leaves the scheme alone');
+        // back to green
+        http_request('POST', '/en/admin/settings', $form($jar, ['color_scheme' => 'green']), $jar);
+        $home = http_request('GET', '/en/', [], $jar)['body'];
+        ok(!str_contains($home, 'data-scheme') && str_contains($home, 'src="/assets/img/logo.svg"') && str_contains($home, '<link rel="icon" href="/assets/img/logo.svg"'), 'green again: no attribute, original logo and favicon');
+    } finally {
+        db()->exec("DELETE FROM settings WHERE setting_key = 'color_scheme'");
+        settings_all(true);
+    }
+});
+
+test('HTTP: admin search: members, surveys and pages/settings, grouped; for admins only; input is escaped', function (): void {
+    [$jar] = http_admin_session('find-admin@example.org');
+    $visitor = [];
+    Members::create('zelda.finder@example.org', false, null, 'Zelda Finder');
+    $survey = http_survey_create($jar, 'Zeppelin satisfaction', 'anonymous', true);
+    $top = http_request('GET', '/en/admin', [], $jar)['body'];
+    ok(str_contains($top, 'class="admin-search" method="get" action="/en/admin/search"'), 'the topbar search form leads to the shared search page');
+
+    $q = static fn (string $term): string => http_request('GET', '/en/admin/search?q=' . rawurlencode($term), [], $jar)['body'];
+    $page = $q('ze');
+    ok(str_contains($page, 'id="search-members"') && str_contains($page, 'Zelda Finder'), 'members group, found by name');
+    ok(str_contains($page, 'id="search-surveys"') && str_contains($page, 'Zeppelin satisfaction'), 'surveys group, found by title');
+    ok(strpos($page, 'id="search-members"') < strpos($page, 'id="search-surveys"'), 'groups in a fixed order');
+    ok(str_contains($q('zelda.finder@'), 'href="/en/admin/member?id='), 'a member is found by address, and links to the member page');
+    ok(str_contains($q((string) $survey['slug']), 'href="/en/admin/survey-edit?id=' . $survey['id'] . '"'), 'a survey is found by slug and links to its edit page');
+
+    $pages = $q('imprint');
+    ok(str_contains($pages, 'id="search-pages"') && str_contains($pages, 'href="/en/admin/pages?page=imprint"'), 'a content page is found by name');
+    ok(str_contains($q('logo'), 'href="/en/admin/settings"'), 'a setting is found by the name of what is on the page (logo)');
+    ok(str_contains($q('password'), 'href="/en/password-change"'), 'change password is found');
+    $de = http_request('GET', '/de/admin/search?q=impressum', [], $jar)['body'];
+    ok(str_contains($de, 'href="/de/admin/pages?page=imprint"'), 'names are matched in the language of the page');
+
+    ok(str_contains($q('qqqqqq-nothing'), 'Nothing found.'), 'nothing found says so');
+    ok(str_contains($q(''), 'Enter a name'), 'an empty search explains itself');
+    // LIKE wildcards are literal text, markup is escaped
+    ok(str_contains($q('%'), 'Nothing found.') && str_contains($q('_'), 'Nothing found.'), '% and _ do not match everything');
+    $xss = $q('<script>alert(1)</script>');
+    ok(!str_contains($xss, '<script>alert(1)') && str_contains($xss, '&lt;script&gt;'), 'the search text is escaped');
+
+    // many matches: the group shows a part, with the total and a way to the full member list
+    for ($i = 1; $i <= 10; $i++) {
+        Members::create('bulk' . $i . '@example.org', false, null, 'Bulk Person ' . $i);
+    }
+    $many = $q('bulk');
+    same(8, preg_match_all('#href="/en/admin/member\?id=\d+"#', $many), 'at most eight members are listed');
+    ok(str_contains($many, '(10)') && str_contains($many, 'href="/en/admin/members?q=bulk"'), 'the total, and a link to the whole list');
+
+    // not for members without the admin flag
+    http_person('find-plain@example.org', false);
+    $plain = [];
+    http_login($plain, 'find-plain@example.org');
+    same(403, http_request('GET', '/en/admin/search?q=ze', [], $plain)['status'], 'a plain member is refused');
+    same(302, http_request('GET', '/en/admin/search?q=ze', [], $visitor)['status'], 'a visitor is sent to sign in');
+});
+
 test('HTTP: a user who is not a member: signs in, is refused everywhere in the admin area, answers an identified survey as a user', function (): void {
     [$jar] = http_admin_session('basic-admin@example.org');
     $survey = http_survey_create($jar, 'For every account', 'identified', false);

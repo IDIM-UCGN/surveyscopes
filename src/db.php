@@ -42,3 +42,12 @@ function db_now(): string
 {
     return gmdate('Y-m-d H:i:s');
 }
+
+/**
+ * A LIKE pattern for "contains $term": the characters LIKE treats specially are escaped with '!'.
+ * Use it with ESCAPE '!' (the same pattern everywhere search text goes into a query).
+ */
+function db_like_contains(string $term): string
+{
+    return '%' . strtr($term, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+}

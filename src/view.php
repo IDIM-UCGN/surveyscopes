@@ -41,6 +41,18 @@ function current_page(): string
     return $GLOBALS['ss_page'] ?? 'index';
 }
 
+/** The mark after the label of a required field (a field the server refuses to save empty). */
+function required_mark(): string
+{
+    return ' <span class="required-mark" aria-hidden="true">*</span>';
+}
+
+/** The line that explains the mark; put it near the top of a form that shows any. */
+function required_legend(): string
+{
+    return '<p class="required-legend small text-body-secondary mb-3"><span class="required-mark" aria-hidden="true">*</span> ' . t('form.required_legend') . '</p>';
+}
+
 /** Render templates/<name>.php inside the layout. */
 function render(string $template, array $vars = [], int $status = 200): void
 {

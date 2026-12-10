@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 $siteName = site_name();
 $fullTitle = ($pageTitle ?? '') !== '' && $pageTitle !== $siteName ? $pageTitle . ' – ' . $siteName : $siteName;
-$description = trim((string) ($pageDescription ?? '')) ?: (string) setting('site_description', '');
+$headDescription = trim((string) ($pageDescription ?? '')) ?: (string) setting('site_description', '');
 $noIndex = $noIndex ?? false;
 $noFollow = $noFollow ?? false;
 $robots = $noIndex ? 'noindex, ' . ($noFollow ? 'nofollow' : 'follow') : null;
@@ -22,7 +22,7 @@ if (str_starts_with($ogImage, '/')) {
 }
 ?>
 <!doctype html>
-<html lang="<?= e(lang()) ?>">
+<html lang="<?= e(lang()) ?>"<?= color_scheme() !== SS_COLOR_SCHEMES[0] ? ' data-scheme="' . e(color_scheme()) . '"' : '' ?>>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -30,8 +30,8 @@ if (str_starts_with($ogImage, '/')) {
     <meta name="referrer" content="no-referrer">
 <?php endif; ?>
     <title><?= e($fullTitle) ?></title>
-<?php if ($description !== ''): ?>
-    <meta name="description" content="<?= e($description) ?>">
+<?php if ($headDescription !== ''): ?>
+    <meta name="description" content="<?= e($headDescription) ?>">
 <?php endif; ?>
 <?php if ($noIndex): ?>
     <meta name="robots" content="<?= e($robots) ?>">
@@ -45,8 +45,8 @@ if (str_starts_with($ogImage, '/')) {
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="<?= e($siteName) ?>">
     <meta property="og:title" content="<?= e($fullTitle) ?>">
-<?php if ($description !== ''): ?>
-    <meta property="og:description" content="<?= e($description) ?>">
+<?php if ($headDescription !== ''): ?>
+    <meta property="og:description" content="<?= e($headDescription) ?>">
 <?php endif; ?>
     <meta property="og:url" content="<?= e($canonical) ?>">
     <meta property="og:locale" content="<?= t('_og_locale') ?>">
@@ -54,8 +54,8 @@ if (str_starts_with($ogImage, '/')) {
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="theme-color" content="#0f8a5f">
-    <link rel="icon" href="/assets/img/logo.svg" type="image/svg+xml">
+    <meta name="theme-color" content="<?= e(SS_SCHEME_THEME_COLOR[color_scheme()]) ?>">
+    <link rel="icon" href="<?= e(default_logo_url()) ?>" type="image/svg+xml">
     <link rel="stylesheet" href="/assets/vendor/bootstrap-5.3.8/css/bootstrap.min.css">
     <link rel="stylesheet" href="/assets/css/app.css?v=<?= e(app_version()) ?>">
 <?php if (is_string(config('custom_css')) && config('custom_css') !== ''): ?>

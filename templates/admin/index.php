@@ -23,8 +23,6 @@ $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no')
         <dd class="col-sm-8"><?= e((string) ($user['display_name'] ?? '')) ?: '–' ?></dd>
         <dt class="col-sm-4"><?= t('login.email') ?></dt>
         <dd class="col-sm-8"><?= e((string) $user['email']) ?></dd>
-        <dt class="col-sm-4"><?= t('admin.status') ?></dt>
-        <dd class="col-sm-8"><?= t('admin.status.' . (string) $user['status']) ?></dd>
         <dt class="col-sm-4"><?= t('admin.is_admin') ?></dt>
         <dd class="col-sm-8"><?= $yesNo(user_is_admin($user)) ?></dd>
         <dt class="col-sm-4"><?= t('admin.can_create_surveys') ?></dt>

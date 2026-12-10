@@ -370,7 +370,7 @@ function test_render(string $template, array $vars): string
 
 test('the site address is not shown to admins (preferences, setup)', function (): void {
     set_locale('en');
-    $prefs = test_render('admin/settings', ['siteName' => 'Test', 'mailFrom' => '', 'configFrom' => '', 'effectiveFrom' => null, 'error' => null, 'notice' => null]);
+    $prefs = test_render('admin/settings', ['siteNameField' => 'Test', 'schemeChosen' => 'green', 'mailFrom' => '', 'configFrom' => '', 'effectiveFrom' => null, 'error' => null, 'notice' => null]);
     $setup = test_render('setup', ['unavailable' => false, 'error' => null, 'email' => '', 'displayName' => '']);
     foreach (['preferences' => $prefs, 'setup' => $setup] as $page => $html) {
         ok(!str_contains($html, 'base_url'), $page . ': base_url not mentioned');
@@ -1705,5 +1705,32 @@ test('purging unused users: the CLI tool and the opportunistic trigger', functio
     }
     same(false, purge_test_exists($old2), 'maybe_purge_users() cleans up after a number of calls');
     same(true, purge_test_exists($young), 'and still spares the young one');
+    purge_test_clear();
+});
+
+test('Surveys::search: by title (any language) or slug, wildcards literal, a limit with the full total', function (): void {
+    purge_test_clear();
+    $owner = survey_test_owner('search-owner@example.org');
+    $a = Surveys::create('en', 'Quarterly satisfaction', 'anonymous', true, $owner);
+    $b = Surveys::create('en', '100% done_right', 'anonymous', true, $owner);
+    Surveys::saveTranslation($a, 'de', 'Vierteljährliche Zufriedenheit', null);
+    $slugA = (string) Surveys::find($a)['slug'];
+    $ids = static fn (array $r): array => array_map(static fn (array $s): int => (int) $s['id'], $r['items']);
+    same([$a], $ids(Surveys::search('satisfaction')), 'found by title');
+    same([$a], $ids(Surveys::search('QUARTERLY')), 'case-insensitive');
+    same([$a], $ids(Surveys::search('vierteljährliche')), 'found by a translated title');
+    same([$a], $ids(Surveys::search(strtoupper($slugA))), 'found by slug, whatever the case typed');
+    same([$b], $ids(Surveys::search('100%')), '% is literal');
+    same([$b], $ids(Surveys::search('done_right')), '_ is literal');
+    same([], $ids(Surveys::search('done_r_ght')), '_ is not "any character"');
+    same(['total' => 0, 'items' => []], Surveys::search('   '), 'blank: nothing');
+    same([], $ids(Surveys::search('zufriedenheit ä')), 'a term with non-ASCII characters does not fail on the ASCII slug column (and finds nothing here)');
+    same(['total' => 0, 'items' => []], Surveys::search('no such survey'), 'no match');
+    for ($i = 1; $i <= 5; $i++) {
+        Surveys::create('en', 'Bulk survey ' . $i, 'anonymous', true, $owner);
+    }
+    $r = Surveys::search('bulk survey', 3);
+    same([5, 3], [$r['total'], count($r['items'])], 'total counts all, items are limited');
+    ok($r['items'][0]['title'] === 'Bulk survey 5', 'newest first, with the default-language title');
     purge_test_clear();
 });

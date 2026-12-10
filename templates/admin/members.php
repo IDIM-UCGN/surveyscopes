@@ -55,14 +55,14 @@ $yesNo = static fn (bool $value): string => t($value ? 'admin.yes' : 'admin.no')
             <tbody>
 <?php foreach ($members as $member):
     // An admin flag without an account: somebody was made admin but has not registered yet.
-    $pending = $member['is_admin'] && !$member['has_account'];
+    $pendingAdmin = $member['is_admin'] && !$member['has_account'];
     ?>
-                <tr<?= $pending ? ' class="table-warning"' : '' ?>>
+                <tr<?= $pendingAdmin ? ' class="table-warning"' : '' ?>>
                     <td><?= e((string) ($member['display_name'] ?? '')) ?: '–' ?></td>
                     <td><?= e((string) $member['email']) ?></td>
                     <td>
                         <?= t('members.state.' . (string) $member['state']) ?>
-<?php if ($pending): ?>
+<?php if ($pendingAdmin): ?>
                         <span class="badge text-bg-warning"><?= t('members.pending_admin') ?></span>
 <?php endif; ?>
                     </td>

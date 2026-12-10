@@ -828,3 +828,184 @@ test('registration code never builds links from the request', function (): void 
     ok(str_contains($code, "mail_link_base('registration')"), 'the link base comes from mail_link_base()');
     ok(str_contains($code, "RegistrationTokens::create(\$address, hash('sha256', \$token),"), 'only the hash of the token is stored');
 });
+
+/*
+ * render() puts the page variables in the same scope as the layout header, the partials it
+ * includes and the page template, and the layout runs first. A layout that assigns a variable
+ * with the name of a page variable silently replaces the page's value (this once pre-checked the
+ * "administrator" box of "add member" for every admin, and showed the site description in the
+ * survey description field). This test keeps the two sets of names apart.
+ */
+function render_scope_assigned(string $file): array
+{
+    $tokens = token_get_all((string) file_get_contents($file));
+    $n = count($tokens);
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_VARIABLE) {
+            continue;
+        }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) {
+            $j++;
+        }
+        $next = $tokens[$j] ?? null;
+        $assigns = $next === '=' || (is_array($next) && in_array($next[0], [T_PLUS_EQUAL, T_MINUS_EQUAL, T_CONCAT_EQUAL, T_COALESCE_EQUAL], true));
+        $k = $i - 1;
+        while ($k >= 0 && is_array($tokens[$k]) && $tokens[$k][0] === T_WHITESPACE) {
+            $k--;
+        }
+        $loops = $k >= 0 && is_array($tokens[$k]) && in_array($tokens[$k][0], [T_AS, T_DOUBLE_ARROW], true);
+        if ($assigns || $loops) {
+            $out[ltrim($tokens[$i][1], '$')] = true;
+        }
+    }
+    return $out;
+}
+
+/** Keys of the second argument of every render('template', [...]) call in a file: [template => [keys]]. */
+function render_call_keys(string $file): array
+{
+    $t = token_get_all((string) file_get_contents($file));
+    $n = count($t);
+    $calls = [];
+    for ($i = 0; $i < $n; $i++) {
+        if (!(is_array($t[$i]) && $t[$i][0] === T_STRING && $t[$i][1] === 'render')) {
+            continue;
+        }
+        $j = $i + 1;
+        while (is_array($t[$j]) && $t[$j][0] === T_WHITESPACE) {
+            $j++;
+        }
+        if ($t[$j] !== '(') {
+            continue;
+        }
+        $j++;
+        while (is_array($t[$j]) && $t[$j][0] === T_WHITESPACE) {
+            $j++;
+        }
+        if (!is_array($t[$j]) || $t[$j][0] !== T_CONSTANT_ENCAPSED_STRING) {
+            continue;
+        }
+        $template = trim($t[$j][1], "'\"");
+        $depth = 0;
+        $keys = [];
+        for ($k = $j + 1; $k < $n; $k++) {
+            $tk = $t[$k];
+            if ($tk === '[' || $tk === '(') {
+                $depth++;
+            } elseif ($tk === ']' || $tk === ')') {
+                $depth--;
+                if ($depth < 0 || ($depth === 0 && $tk === ')')) {
+                    break;
+                }
+            }
+            if ($depth === 1 && is_array($tk) && $tk[0] === T_CONSTANT_ENCAPSED_STRING) {
+                $m = $k + 1;
+                while (is_array($t[$m]) && $t[$m][0] === T_WHITESPACE) {
+                    $m++;
+                }
+                if (is_array($t[$m]) && $t[$m][0] === T_DOUBLE_ARROW) {
+                    $keys[] = trim($tk[1], "'\"");
+                }
+            }
+        }
+        $calls[] = [$template, $keys];
+    }
+    return $calls;
+}
+
+test('render(): no page variable has the name of a variable the layout or its partials assign', function (): void {
+    $root = dirname(__DIR__);
+    $layout = [
+        'admin' => ['templates/admin-layout-header.php', 'templates/admin-layout-footer.php', 'templates/partials/head.php', 'templates/partials/user-menu.php'],
+        'public' => ['templates/layout-header.php', 'templates/layout-footer.php', 'templates/partials/head.php', 'templates/partials/user-menu.php'],
+    ];
+    $taken = [];
+    foreach ($layout as $kind => $files) {
+        $taken[$kind] = [];
+        foreach ($files as $file) {
+            foreach (array_keys(render_scope_assigned($root . '/' . $file)) as $name) {
+                $taken[$kind][$name] = $file;
+            }
+        }
+    }
+    // head.php reads $noIndex / $noFollow (passed by the page) and gives them a default: no clash
+    $allowed = ['noIndex', 'noFollow'];
+    $handlers = array_merge(glob($root . '/*.php') ?: [], glob($root . '/admin/*.php') ?: [], glob($root . '/src/*.php') ?: []);
+    $checked = 0;
+    foreach ($handlers as $handler) {
+        foreach (render_call_keys($handler) as [$template, $keys]) {
+            $checked++;
+            $kind = str_starts_with($template, 'admin/') || in_array('adminLayout', $keys, true) ? 'admin' : 'public';
+            foreach ($keys as $key) {
+                ok(in_array($key, $allowed, true) || !isset($taken[$kind][$key]),
+                    basename($handler) . ' passes \'' . $key . '\' to ' . $template . ', but ' . ($taken[$kind][$key] ?? '') . ' assigns $' . $key . ' first and replaces it');
+            }
+        }
+    }
+    ok($checked >= 30, 'the scan found the render() calls (' . $checked . ')');
+    // the scan itself must see the names it is meant to guard
+    ok(isset($taken['admin']['isAdmin'], $taken['admin']['pending'], $taken['admin']['siteName'], $taken['public']['siteName']), 'the scan sees the layout variables it is meant to guard');
+});
+
+test('app.css: every colour comes from a token; the blue scheme redefines each colour token with its rgb triplet', function (): void {
+    $css = (string) file_get_contents(dirname(__DIR__) . '/assets/css/app.css');
+    $root = $blue = null;
+    preg_match('/^:root \{(.*?)^\}/ms', $css, $m);
+    $root = $m[1] ?? '';
+    preg_match('/^html\[data-scheme="blue"\] \{(.*?)^\}/ms', $css, $m);
+    $blue = $m[1] ?? '';
+    ok($root !== '' && $blue !== '', 'both palette blocks are found');
+    // colour values may only appear in the two palette blocks (and in comments)
+    $rest = str_replace([$root, $blue], '', $css);
+    $rest = preg_replace('#/\*.*?\*/#s', '', $rest);
+    $literals = [];
+    preg_match_all('/#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d/', (string) $rest, $literals);
+    same([], $literals[0], 'no hex or rgb() literal outside the palette blocks');
+    // what the blue block must change: the accent, its dark and soft forms, the greys and the triplets that go with them
+    foreach (['green', 'green-dark', 'green-soft', 'green-wash', 'green-rgb', 'green-dark-rgb', 'ink', 'ink-soft', 'ink-rgb', 'muted', 'faint', 'ground', 'border'] as $token) {
+        ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $blue) === 1, '--ss-' . $token . ' is redefined for blue');
+        ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $root) === 1, '--ss-' . $token . ' exists in the base palette');
+    }
+    // a colour and its triplet move together
+    $hex = static function (string $block, string $token): ?string {
+        return preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(#[0-9a-fA-F]{6})/', $block, $x) === 1 ? strtolower($x[1]) : null;
+    };
+    $triplet = static function (string $block, string $token): ?string {
+        return preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(\d+),\s*(\d+),\s*(\d+)/', $block, $x) === 1 ? sprintf('#%02x%02x%02x', $x[1], $x[2], $x[3]) : null;
+    };
+    same($hex($root, 'green'), $triplet($root, 'green-rgb'), 'green: base hex = base triplet');
+    same($hex($blue, 'green'), $triplet($blue, 'green-rgb'), 'blue: accent hex = its triplet');
+    same($hex($root, 'green-dark'), $triplet($root, 'green-dark-rgb'), 'green dark: hex = triplet');
+    same($hex($blue, 'green-dark'), $triplet($blue, 'green-dark-rgb'), 'blue dark: hex = triplet');
+    ok($hex($root, 'green') !== $hex($blue, 'green'), 'the two schemes differ');
+    // Bootstrap's own triplets follow the tokens instead of being copied
+    ok(preg_match('/--bs-primary-rgb:\s*var\(--ss-green-rgb\)/', $root) === 1 && preg_match('/--bs-link-color-rgb:\s*var\(--ss-green-dark-rgb\)/', $root) === 1, 'Bootstrap primary and link triplets come from the tokens');
+    ok(preg_match('/--bs-btn-focus-shadow-rgb:\s*var\(--ss-green-rgb\)/', $css) === 1, 'and the button focus shadow');
+});
+
+test('admin search destinations: a hand-kept list, so every entry must still lead somewhere and have its words in both languages', function (): void {
+    $root = dirname(__DIR__);
+    $en = require $root . '/lang/en.php';
+    $de = require $root . '/lang/de.php';
+    $pages = Pages::EDITABLE;
+    foreach (SS_ADMIN_DESTINATIONS as [$labels, $route, $query]) {
+        $file = $root . '/' . $route . '.php';
+        ok(is_file($file), 'the route ' . $route . ' is a page');
+        foreach ($labels as $key) {
+            ok(isset($en[$key]) && isset($de[$key]), 'label ' . $key . ' exists in both languages');
+        }
+        if (isset($query['page'])) {
+            ok(in_array($query['page'], $pages, true), 'content page ' . $query['page'] . ' is editable');
+        }
+    }
+    // every editable content page and every admin page of the sidebar is reachable through the search
+    foreach ($pages as $key) {
+        $hit = array_filter(SS_ADMIN_DESTINATIONS, static fn (array $d): bool => ($d[2]['page'] ?? null) === $key);
+        ok($hit !== [], 'content page ' . $key . ' is in the search list');
+    }
+    foreach (['admin/settings', 'admin/members', 'admin/surveys', 'admin/member-add', 'admin/survey-add', 'password-change'] as $route) {
+        ok(array_filter(SS_ADMIN_DESTINATIONS, static fn (array $d): bool => $d[1] === $route) !== [], $route . ' is in the search list');
+    }
+});
