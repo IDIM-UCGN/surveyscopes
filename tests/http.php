@@ -32,14 +32,18 @@ function http_free_port(): int
 }
 
 /** Start the built-in server; returns the process resource. */
-function http_start(int $port): mixed
+function http_start(int $port, array $ini = []): mixed
 {
     $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+    $extra = [];
+    foreach ($ini as $key => $value) { // extra php.ini settings, e.g. a low max_input_vars
+        array_push($extra, '-d', $key . '=' . $value);
+    }
     $process = proc_open(
         // Like some shared hosts: error_log(), mail() and chmod() are disabled (see src/log.php).
         // OPcache (always built in since PHP 8.5, on for the built-in server) re-checks files only every 2
         // seconds, so a config/local.php that a test has just rewritten could still be served from the cache.
-        [PHP_BINARY, '-d', 'disable_functions=error_log,mail,chmod', '-d', 'opcache.enable=0', '-S', '127.0.0.1:' . $port, 'tools/dev-router.php'],
+        [PHP_BINARY, '-d', 'disable_functions=error_log,mail,chmod', '-d', 'opcache.enable=0', ...$extra, '-S', '127.0.0.1:' . $port, 'tools/dev-router.php'],
         [0 => ['pipe', 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']],
         $pipes,
         (string) realpath(SS_ROOT)
@@ -1460,7 +1464,7 @@ function http_survey_ok(array $r): bool
 /** Add a text question through the edit page. */
 function http_survey_question(array &$jar, int $id, string $prompt, bool $required): void
 {
-    $form = ['action' => 'save_questions', 'new_prompt' => $prompt, 'new_position' => '', 'new_required' => $required ? '1' : ''];
+    $form = ['action' => 'save_questions', '_end' => '1', 'new_prompt' => $prompt, 'new_position' => '', 'new_required' => $required ? '1' : ''];
     foreach (Questions::listForSurvey($id) as $q) { // the form always carries the existing questions
         $form['q_position'][$q['id']] = (string) $q['position'];
         $form['q_prompt'][$q['id']] = (string) ($q['prompts']['en'] ?? '');
@@ -1558,16 +1562,16 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     ok($qs[0]['position'] < $qs[1]['position'], 'positions run on');
 
     // reorder, translate, flip required
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_required' => [$q2 => '1'], 'q_prompt' => [$q1 => 'What do you think?', $q2 => 'Anything else?']]);
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', '_end' => '1', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_required' => [$q2 => '1'], 'q_prompt' => [$q1 => 'What do you think?', $q2 => 'Anything else?']]);
     ok(http_survey_ok($r), 'saved with PRG');
     $qs = Questions::listForSurvey($id);
     same([$q2, $q1], [(int) $qs[0]['id'], (int) $qs[1]['id']], 'new order');
     same([1, 0], [(int) $qs[0]['required'], (int) $qs[1]['required']], 'required flipped');
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => 'abc', $q2 => '1'], 'q_prompt' => [$q1 => 'X', $q2 => 'Y']]);
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', '_end' => '1', 'q_position' => [$q1 => 'abc', $q2 => '1'], 'q_prompt' => [$q1 => 'X', $q2 => 'Y']]);
     ok(!http_survey_ok($r), 'a bad position is refused');
     same('What do you think?', Questions::listForSurvey($id)[1]['prompts']['en'] ?? null, 'and nothing changed');
 
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_prompt' => [$q1 => 'Was denkst du?', $q2 => 'Sonst noch etwas?']], '&locale=de');
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', '_end' => '1', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_prompt' => [$q1 => 'Was denkst du?', $q2 => 'Sonst noch etwas?']], '&locale=de');
     ok(http_survey_ok($r), 'German question texts saved');
     same('Was denkst du?', Questions::listForSurvey($id)[1]['prompts']['de'] ?? null, 'stored per locale');
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Bearbeite mich', 'description' => 'Kurz.'], '&locale=de');
@@ -1663,7 +1667,7 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     same(400, $r['status'], 'forged token: 400');
     same(0, Responses::count($id), 'nothing stored');
 
-    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => '   ', $opt => 'typed']], $anon);
+    $r = http_request('POST', $path, ['_form' => $form, '_end' => '1', 'q' => [$req => '   ', $opt => 'typed']], $anon);
     same(422, $r['status'], 'a missing required answer: 422');
     ok(str_contains($r['body'], 'typed'), 'the typed values come back');
     same(0, Responses::count($id), 'nothing stored');
@@ -1674,7 +1678,7 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     same('identified', Surveys::find($id)['answer_mode'], 'and it did');
     http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
 
-    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'My answer', $opt => '']], $anon);
+    $r = http_request('POST', $path, ['_form' => $form, '_end' => '1', 'q' => [$req => 'My answer', $opt => '']], $anon);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'success: PRG to the thank-you state');
     same([], $anon, 'still no cookie');
     same(1, Responses::count($id), 'one response');
@@ -1718,13 +1722,122 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     for ($i = $before; $i < auth_setting('max_attempts_survey_ip'); $i++) {
         LoginAttempts::record(['survey' => $hash]);
     }
-    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'Another']], $anon);
+    $r = http_request('POST', $path, ['_form' => $form, '_end' => '1', 'q' => [$req => 'Another']], $anon);
     same(429, $r['status'], 'throttled');
     same(1, Responses::count($id), 'nothing more stored');
     db()->exec('DELETE FROM login_attempts');
-    $r = http_request('POST', $path, ['_form' => $form, 'q' => [$req => 'Another']], $anon);
+    $r = http_request('POST', $path, ['_form' => $form, '_end' => '1', 'q' => [$req => 'Another']], $anon);
     same(303, $r['status'], 'allowed again after the window');
     same(2, Responses::count($id), 'second response');
+});
+
+/** Count of the anonymous-survey throttle entries (all clients). */
+function http_survey_throttle_rows(): int
+{
+    return (int) db()->query("SELECT COUNT(*) FROM login_attempts WHERE key_type = 'survey'")->fetchColumn();
+}
+
+/** True if _end is in $html (a whole form) exactly once and no other field follows it. */
+function http_sentinel_is_last(string $html): bool
+{
+    $pos = strrpos($html, 'name="_end"');
+    return $pos !== false && substr_count($html, 'name="_end"') === 1
+        && preg_match_all('/<(?:input|textarea|select)\b/', substr($html, $pos)) === 0; // the _end tag itself opens before $pos
+}
+
+test('HTTP: truncated form posts (no _end) are refused: admin questions form and public survey form', function (): void {
+    [$jar] = http_admin_session('sv-trunc@example.org');
+    $survey = http_survey_create($jar, 'Truncation', 'anonymous', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'First', true);
+    http_survey_question($jar, $id, 'Second', false);
+    $qs = Questions::listForSurvey($id);
+    [$q1, $q2] = [(int) $qs[0]['id'], (int) $qs[1]['id']];
+    $adminPath = '/en/admin/survey-edit?id=' . $id;
+    $form = static function (string $html, string $start): string {
+        $from = (int) strpos($html, $start);
+        return substr($html, $from, (int) strpos($html, '</form>', $from) - $from);
+    };
+
+    // admin form: the sentinel is the last field, and a post without it changes nothing
+    ok(http_sentinel_is_last($form(http_request('GET', $adminPath, [], $jar)['body'], 'id="questions-form"')), 'admin questions form: _end is the last field');
+    $snapshot = json_encode(Questions::listForSurvey($id));
+    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'q_position' => [$q1 => '9', $q2 => '8'], 'q_required' => [$q1 => '1', $q2 => '1'], 'q_prompt' => [$q1 => 'Changed', $q2 => '']]);
+    same(303, $r['status'], 'admin: a post without _end is answered with the usual redirect');
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'admin: and says nothing was saved');
+    same($snapshot, json_encode(Questions::listForSurvey($id)), 'admin: positions, prompts and flags are unchanged');
+
+    // public form: same
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'survey opened');
+    $path = '/en/survey/' . $survey['slug'];
+    $anon = [];
+    $page = http_request('GET', $path, [], $anon)['body'];
+    ok(http_sentinel_is_last($form($page, '<form method="post"')), 'public form: _end is the last field');
+    $token = http_form_token($page);
+    $max = (int) auth_setting('max_attempts_survey_ip');
+    $rows = http_survey_throttle_rows();
+    for ($i = 0; $i < 5; $i++) {
+        $r = http_request('POST', $path, ['_form' => $token, 'q' => [$q1 => 'answer ' . $i, $q2 => 'x']], $anon);
+        same(422, $r['status'], 'public: a post without _end is refused (' . $i . ')');
+        ok(str_contains($r['body'], 'could not be received completely'), 'public: with a clear message (' . $i . ')');
+    }
+    same(0, Responses::count($id), 'public: no response stored');
+    same($rows, http_survey_throttle_rows(), 'public: five truncated posts did not touch the throttle');
+    // with the limit already reached the refusal is still the _end one, not a throttle 429, and nothing is counted
+    for ($i = $rows; $i < $max; $i++) {
+        LoginAttempts::record(['survey' => str_repeat('d', 64)]);
+    }
+    $rows = http_survey_throttle_rows();
+    same(422, http_request('POST', $path, ['_form' => $token, 'q' => [$q1 => 'x']], $anon)['status'], 'public: checked before the throttle');
+    same($rows, http_survey_throttle_rows(), 'public: still not counted');
+    db()->exec('DELETE FROM login_attempts');
+    // the counter does count a complete post (so the comparison above is meaningful)
+    $r = http_request('POST', $path, ['_form' => $token, '_end' => '1', 'q' => [$q1 => 'complete']], $anon);
+    same(303, $r['status'], 'public: a complete post is accepted');
+    same(1, http_survey_throttle_rows(), 'public: and counted once');
+    same(1, Responses::count($id), 'public: one response');
+    db()->exec('DELETE FROM login_attempts');
+
+    // real truncation: a second server that accepts only a few request variables cuts the form off. The
+    // request is built from the fields of the rendered form, in the order a browser sends them.
+    for ($i = 0; $i < 12; $i++) {
+        Questions::savePrompt(Questions::create($id, 100 + $i, false), 'en', 'Extra ' . $i);
+    }
+    $fields = static function (string $formHtml): array {
+        preg_match_all('/<(?:input|textarea)\b([^>]*)>/', $formHtml, $tags);
+        $out = [];
+        foreach ($tags[1] as $attrs) {
+            if (preg_match('/\bname="([^"]+)"/', $attrs, $n) !== 1 || preg_match('/\btype="(?:checkbox|submit)"/', $attrs) === 1) {
+                continue;
+            }
+            $name = html_entity_decode($n[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $value = preg_match('/\bvalue="([^"]*)"/', $attrs, $v) === 1 ? html_entity_decode($v[1], ENT_QUOTES | ENT_HTML5, 'UTF-8') : 'a';
+            $out[$name] = str_starts_with($name, 'q_prompt') ? 'Overwritten' : $value;
+        }
+        return $out;
+    };
+    $adminFields = $fields($form(http_request('GET', $adminPath, [], $jar)['body'], 'id="questions-form"'));
+    $publicFields = $fields($form(http_request('GET', $path, [], $anon)['body'], '<form method="post"'));
+    ok(count($adminFields) > 10 && count($publicFields) > 10, 'the rendered forms are longer than the limit of the second server');
+    $snapshot = json_encode(Questions::listForSurvey($id));
+    $port = http_free_port();
+    $process = http_start($port, ['max_input_vars' => '10', 'display_errors' => '0']);
+    $normal = $GLOBALS['ss_http']['port'];
+    $GLOBALS['ss_http']['port'] = $port;
+    try {
+        $r = http_survey_post($jar, $id, $adminFields);
+        ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'admin: a really truncated request is refused');
+        same($snapshot, json_encode(Questions::listForSurvey($id)), 'admin: and nothing was overwritten');
+
+        $r = http_request('POST', $path, $publicFields, $anon);
+        same(422, $r['status'], 'public: a really truncated request is refused');
+        ok(str_contains($r['body'], 'could not be received completely'), 'public: with the clear message');
+        same(1, Responses::count($id), 'public: nothing more stored');
+        same(0, http_survey_throttle_rows(), 'public: and the throttle is untouched');
+    } finally {
+        $GLOBALS['ss_http']['port'] = $normal;
+        proc_terminate($process);
+    }
 });
 
 test('HTTP: identified surveys need a signed-in member; any member may answer', function (): void {
@@ -1752,9 +1865,9 @@ test('HTTP: identified surveys need a signed-in member; any member may answer', 
     $r = http_request('POST', $path, ['q' => [$qid => 'Me']], $member);
     same(400, $r['status'], 'CSRF: 400');
     $csrf = http_csrf($page['body']);
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => '']], $member);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => '']], $member);
     same(422, $r['status'], 'required answer missing: 422');
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Me']], $member);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'Me']], $member);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'a plain member can answer');
     $row = db()->query('SELECT * FROM responses WHERE survey_id = ' . $id)->fetch();
     same([$memberId, null], [(int) $row['member_id'], $row['anon_id']], 'linked to the member, no anon_id');
@@ -1785,7 +1898,7 @@ test('HTTP: delete a survey: confirmation first, blocked once responses exist', 
     $p = '/en/survey/' . $kept['slug'];
     $form = http_form_token(http_request('GET', $p, [], $anon)['body']);
     $qid = (int) Questions::listForSurvey($kid)[0]['id'];
-    same(303, http_request('POST', $p, ['_form' => $form, 'q' => [$qid => 'a']], $anon)['status'], 'a response arrives');
+    same(303, http_request('POST', $p, ['_form' => $form, '_end' => '1', 'q' => [$qid => 'a']], $anon)['status'], 'a response arrives');
     $path = '/en/admin/survey-delete?id=' . $kid;
     $r = http_request('GET', $path, [], $jar);
     same(302, $r['status'], 'GET with responses: refused with a redirect');
@@ -2097,18 +2210,18 @@ test('HTTP: a user who is not a member: signs in, is refused everywhere in the a
     $page = http_request('GET', $path, [], $basic);
     ok(str_contains($page['body'], '<textarea'), 'sees the form of the identified survey');
     $csrf = http_csrf($page['body']);
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'From a plain account']], $basic);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'From a plain account']], $basic);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'answer accepted');
     $row = db()->query("SELECT member_id, user_id, anon_id FROM responses WHERE survey_id = $sid")->fetch();
     same([null, $uid, null], [$row['member_id'], $row['user_id'], $row['anon_id']], 'stored under the user, not a member');
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Second']], $basic);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'Second']], $basic);
     ok(str_contains($r['body'], 'Already answered'), 'the second try gets the neutral message');
     same(1, Responses::count($sid), 'still one response');
 
     // an admin adds that address as a member: next request the same session has member rights, no link step
     $m = Members::create('basic.user@example.org', true, null);
     same(200, http_request('GET', '/en/admin/members', [], $basic)['status'], 'now an admin: the same session is let in');
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Third']], $basic);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'Third']], $basic);
     ok(str_contains($r['body'], 'Already answered'), 'and the earlier answer still counts: no second answer as a member');
     same(1, Responses::count($sid), 'still one response');
     Members::setStatus($m, 'disabled');
@@ -2130,14 +2243,14 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     $page = http_request('GET', $path, [], $member);
     ok(str_contains($page['body'], '<textarea'), 'first visit: the form');
     $csrf = http_csrf($page['body']);
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'First']], $member);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'First']], $member);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'first answer accepted');
     ok(str_contains(http_request('GET', $path . '?thanks=1', [], $member)['body'], 'Thank you'), 'the thank-you page still works');
 
     $again = http_request('GET', $path, [], $member);
     same(200, $again['status'], 'second visit: a normal page, not an error');
     ok(str_contains($again['body'], 'Already answered') && !str_contains($again['body'], '<textarea'), 'neutral message, no form');
-    $r = http_request('POST', $path, ['_csrf' => $csrf, 'q' => [$qid => 'Second']], $member);
+    $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'Second']], $member);
     same(200, $r['status'], 'second POST: the same message, no error');
     ok(str_contains($r['body'], 'Already answered'), 'says so');
     same(400, http_request('POST', $path, ['q' => [$qid => 'Second']], $member)['status'], 'CSRF is checked first');
@@ -2150,7 +2263,7 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     http_login($second, 'once-member2@example.org');
     $page2 = http_request('GET', $path, [], $second);
     ok(str_contains($page2['body'], '<textarea'), 'another member sees the form');
-    same(303, http_request('POST', $path, ['_csrf' => http_csrf($page2['body']), 'q' => [$qid => 'Mine']], $second)['status'], 'and can answer');
+    same(303, http_request('POST', $path, ['_csrf' => http_csrf($page2['body']), '_end' => '1', 'q' => [$qid => 'Mine']], $second)['status'], 'and can answer');
     same(2, Responses::count($sid), 'two responses');
 });
 

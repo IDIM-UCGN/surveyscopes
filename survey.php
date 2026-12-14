@@ -85,6 +85,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         render('400', ['pageTitle' => tr('400.title'), 'noIndex' => true, 'noFollow' => true], 400);
         exit;
     }
+    // The form ends with _end. If it is missing, PHP cut the request off (max_input_vars) and answers are lost:
+    // refuse before anything is counted or stored (this also keeps the throttle untouched).
+    if (($_POST['_end'] ?? null) !== '1') {
+        header('Cache-Control: no-store');
+        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => 'survey.submit_incomplete']), 422);
+        exit;
+    }
     if ($already) {
         $renderAlready();
     }

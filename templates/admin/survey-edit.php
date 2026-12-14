@@ -180,6 +180,8 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                 <p class="form-text"><?= t('survey.new_question_default_only', ['{language}' => locale_name($default)]) ?></p>
 <?php endif; ?>
                 <p class="form-text"><?= t('survey.question_type_text') ?></p>
+                <?php /* Last field of the form: if PHP cut the request off (max_input_vars), this is what is missing. */ ?>
+                <input type="hidden" name="_end" value="1">
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
             </form>
 <?php foreach ($questions as $q): if ($q['answer_count'] === 0): ?>
