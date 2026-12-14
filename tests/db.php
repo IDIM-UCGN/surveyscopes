@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 
 run_migrations(db());
-foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['answer_options', 'answers', 'responses', 'option_translations', 'question_options', 'question_translations', 'questions', 'survey_page_translations', 'survey_pages', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 set_config('app_key', str_repeat('t', 32));
@@ -1112,7 +1112,7 @@ test('migration 0006: surveys tables exist; constraints hold on both database en
     sort($tables);
     same(['answers', 'question_translations', 'questions', 'responses', 'survey_translations', 'surveys'], $tables, 'the six tables');
     same(0, (int) db()->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()
-        AND table_name IN ('survey_members', 'question_options', 'option_translations')")->fetchColumn(), 'deferred tables are not there');
+        AND table_name IN ('survey_members')")->fetchColumn(), 'the deferred table is not there');
 
     $owner = survey_test_owner();
     $now = db_now();
@@ -1127,9 +1127,10 @@ test('migration 0006: surveys tables exist; constraints hold on both database en
     throws(PDOException::class, fn () => $insertSurvey('chk-ok-1', 'anonymous', 0), 'slug is unique');
     $sid = (int) db()->query("SELECT id FROM surveys WHERE slug = 'chk-ok-1'")->fetchColumn();
 
-    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 1, 'choice', 0, ?, ?)")
-        ->execute([$sid, $now, $now]), "CHECK: question type is only 'text' for now");
-    db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 1, 'text', 0, ?, ?)")->execute([$sid, $now, $now]);
+    $pid = SurveyPages::create($sid, 1);
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 1, 'choice', 0, ?, ?)")
+        ->execute([$sid, $pid, $now, $now]), 'CHECK: an unknown question type');
+    db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 1, 'text', 0, ?, ?)")->execute([$sid, $pid, $now, $now]);
 
     $insertResponse = static fn (?string $anon, ?int $member, string $status = 'submitted') => db()->prepare(
         'INSERT INTO responses (survey_id, anon_id, member_id, locale, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
@@ -1160,11 +1161,13 @@ test('migration 0006: the question type check can be widened like 0004 did (DROP
     db()->exec('ALTER TABLE questions DROP CONSTRAINT chk_questions_type');
     db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text', 'choice'))");
     [$sid] = survey_test_open();
-    db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid]);
+    $pid = SurveyPages::firstId($sid);
+    db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid, $pid]);
     db()->exec("DELETE FROM questions WHERE type = 'choice'");
+    // back to what migration 0009 made of it
     db()->exec('ALTER TABLE questions DROP CONSTRAINT chk_questions_type');
-    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text'))");
-    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid]), 'restored');
+    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text', 'email', 'integer', 'single_choice', 'multiselect'))");
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid, $pid]), 'restored');
     Surveys::deleteWithoutResponses($sid);
 });
 
@@ -1733,4 +1736,255 @@ test('Surveys::search: by title (any language) or slug, wildcards literal, a lim
     same([5, 3], [$r['total'], count($r['items'])], 'total counts all, items are limited');
     ok($r['items'][0]['title'] === 'Bulk survey 5', 'newest first, with the default-language title');
     purge_test_clear();
+});
+
+/* ------------------------------------- survey pages, question types and options (migration 0009) */
+
+test('migration 0009: the new tables exist, the site pages are untouched, the type check and NOT NULL hold', function (): void {
+    $tables = db()->query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()
+        AND table_name IN ('survey_pages', 'survey_page_translations', 'question_options', 'option_translations', 'answer_options')")->fetchAll(PDO::FETCH_COLUMN);
+    same(['answer_options', 'option_translations', 'question_options', 'survey_page_translations', 'survey_pages'], array_values(array_map('strtolower', (function (array $t): array { sort($t); return $t; })($tables))), 'the five tables');
+    $siteColumn = db()->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'page_translations' AND column_name = 'page_key'")->fetchColumn();
+    same(1, (int) $siteColumn, "the site's own page_translations table (page_key) is still what it was");
+
+    [$sid] = survey_test_open('anonymous', false, 0);
+    $page = SurveyPages::firstId($sid);
+    foreach (Questions::TYPES as $type) {
+        $id = Questions::create($sid, 1, false, $type, $page);
+        same($type, Questions::find($id, $sid)['type'], 'type accepted: ' . $type);
+    }
+    throws(InvalidArgumentException::class, fn () => Questions::create($sid, 1, false, 'choice'), 'the repository refuses an unknown type');
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 1, 'checkbox', 0, NOW(), NOW())")
+        ->execute([$sid, $page]), 'and so does the CHECK constraint');
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at) VALUES (?, 1, 'text', 0, NOW(), NOW())")
+        ->execute([$sid]), 'questions.page_id is NOT NULL');
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, 999999, 1, 'text', 0, NOW(), NOW())")
+        ->execute([$sid]), 'and a foreign key');
+    Surveys::deleteWithoutResponses($sid);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_pages WHERE survey_id = ' . $sid)->fetchColumn(), 'deleting a survey takes its pages and questions with it');
+});
+
+test('migration 0009: the backfill gives every survey a page and every question its survey\'s first page; running the file again changes nothing', function (): void {
+    $owner = survey_test_owner();
+    [$sid, [$q1, $q2]] = survey_test_open('anonymous', false, 2);
+    $empty = Surveys::create('en', 'No questions', 'anonymous', false, $owner);
+    $now = db_now();
+    // a survey as it was before 0009: no page, questions without one
+    db()->prepare("INSERT INTO surveys (slug, default_locale, status, answer_mode, is_public, created_by, created_at, updated_at) VALUES ('legacy-0009', 'en', 'draft', 'anonymous', 0, ?, ?, ?)")->execute([$owner, $now, $now]);
+    $legacy = (int) db()->lastInsertId();
+    db()->exec('ALTER TABLE questions MODIFY page_id INT UNSIGNED NULL');
+    $insert = db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, NULL, ?, 'text', 0, ?, ?)");
+    $insert->execute([$legacy, 2, $now, $now]);
+    $insert->execute([$legacy, 1, $now, $now]);
+    // ... and a response that was recorded back then (like the ones on the dev database): one answer per question
+    $legacyQuestions = array_map('intval', db()->query('SELECT id FROM questions WHERE survey_id = ' . $legacy . ' ORDER BY position')->fetchAll(PDO::FETCH_COLUMN));
+    db()->prepare("INSERT INTO responses (survey_id, anon_id, member_id, user_id, locale, status, created_at) VALUES (?, ?, NULL, NULL, 'en', 'submitted', '2026-12-08')")->execute([$legacy, str_repeat('e', 32)]);
+    $legacyResponse = (int) db()->lastInsertId();
+    $recorded = db()->prepare('INSERT INTO answers (response_id, question_id, value) VALUES (?, ?, ?)');
+    $recorded->execute([$legacyResponse, $legacyQuestions[0], 'TEST']);
+    $recorded->execute([$legacyResponse, $legacyQuestions[1], "two lines\nof text"]);
+    $recordedBefore = Responses::find($legacyResponse);
+    same([$legacyQuestions[0] => 'TEST', $legacyQuestions[1] => "two lines\nof text"], $recordedBefore['answers'], 'the response as it was recorded');
+    $before = (int) db()->query('SELECT COUNT(*) FROM survey_pages')->fetchColumn();
+    $pagesOfFirst = SurveyPages::listForSurvey($sid);
+
+    $run = static function (): void {
+        $sql = (string) preg_replace('/^\s*--.*$/m', '', (string) file_get_contents(SS_ROOT . '/src/migrations/0009_survey_pages_and_question_types.sql'));
+        foreach (preg_split('/;\s*$/m', $sql) as $statement) {
+            if (trim($statement) !== '') {
+                migration_exec(db(), '0009-test', $statement);
+            }
+        }
+    };
+    $run();
+    same($recordedBefore, Responses::find($legacyResponse), 'the recorded response reads back exactly as before the migration (answers, locale, status, date, identity)');
+    $legacyPages = SurveyPages::listForSurvey($legacy);
+    same(1, count($legacyPages), 'the legacy survey got exactly one page');
+    same(1, $legacyPages[0]['position'], 'at position 1');
+    same(2, $legacyPages[0]['question_count'], 'with both questions');
+    $onPage = db()->prepare('SELECT COUNT(*) FROM questions WHERE survey_id = ? AND page_id = ?');
+    $onPage->execute([$legacy, $legacyPages[0]['id']]);
+    same(2, (int) $onPage->fetchColumn(), 'their page_id is that page');
+    same($before + 1, (int) db()->query('SELECT COUNT(*) FROM survey_pages')->fetchColumn(), 'only the legacy survey got a page: the others already had one');
+    same($pagesOfFirst, SurveyPages::listForSurvey($sid), 'a survey with pages is untouched');
+    same(1, count(SurveyPages::listForSurvey($empty)), 'a survey without questions has its one page');
+    throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, NULL, 1, 'text', 0, NOW(), NOW())")->execute([$sid]), 'page_id is NOT NULL again');
+    $nullable = db()->query("SELECT is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'questions' AND column_name = 'page_id'")->fetchColumn();
+    same('NO', strtoupper((string) $nullable), 'in the column definition too');
+    $answerPages = db()->query('SELECT DISTINCT q.page_id FROM answers a JOIN questions q ON q.id = a.question_id WHERE a.response_id = ' . $legacyResponse)->fetchAll(PDO::FETCH_COLUMN);
+    same([$legacyPages[0]['id']], array_map('intval', $answerPages), 'each answer still belongs to its question, and the question to the backfilled page');
+    same(1, Responses::count($legacy), 'the survey still has its response');
+    same(false, Questions::delete($legacyQuestions[0], $legacy), 'an answered question is still protected');
+    $run();
+    same($recordedBefore, Responses::find($legacyResponse), 'and after a second run');
+    same($before + 1, (int) db()->query('SELECT COUNT(*) FROM survey_pages')->fetchColumn(), 'a second run adds no page');
+    $questionPage = db()->prepare('SELECT page_id FROM questions WHERE id = ?');
+    $questionPage->execute([$q1]);
+    same(SurveyPages::firstId($sid), (int) $questionPage->fetchColumn(), 'and moves no question');
+    db()->exec('DELETE FROM responses WHERE survey_id = ' . $legacy);
+    Surveys::deleteWithoutResponses($legacy);
+    Surveys::deleteWithoutResponses($sid);
+    Surveys::deleteWithoutResponses($empty);
+});
+
+test('SurveyPages: order, titles per locale, positions, and what cannot be deleted', function (): void {
+    $owner = survey_test_owner();
+    $sid = Surveys::create('en', 'Pages', 'anonymous', false, $owner);
+    $other = Surveys::create('en', 'Other', 'anonymous', false, $owner);
+    $p1 = SurveyPages::firstId($sid);
+    same(1, count(SurveyPages::listForSurvey($sid)), 'a new survey has one page');
+    same($p1, SurveyPages::firstId($sid), 'firstId is stable');
+    $p2 = SurveyPages::create($sid, 5);
+    $p3 = SurveyPages::create($sid, 2, 'imported-a');
+    same([$p1, $p3, $p2], array_column(SurveyPages::listForSurvey($sid), 'id'), 'ordered by position');
+    same('imported-a', SurveyPages::find($p3, $sid)['import_key'], 'the import key');
+    throws(PDOException::class, fn () => SurveyPages::create($sid, 3, 'imported-a'), 'an import key is unique per survey');
+    SurveyPages::create($other, 3, 'imported-a');
+    SurveyPages::create($sid, 4);
+    SurveyPages::create($sid, 4);
+    same(6, SurveyPages::nextPosition($sid), 'the next position');
+    same(null, SurveyPages::find($p3, $other), 'a page of another survey is not found');
+
+    SurveyPages::saveTranslation($p2, 'de', 'Zweite Seite', "Einleitung\nzweite Zeile");
+    SurveyPages::saveTranslation($p2, 'en', 'Second page', null);
+    SurveyPages::saveTranslation($p2, 'en', 'Second page!', '');
+    $page = SurveyPages::find($p2, $sid);
+    same(['de' => 'Zweite Seite', 'en' => 'Second page!'], $page['titles'], 'titles per locale, upsert replaces');
+    same(['de' => "Einleitung\nzweite Zeile"], $page['intros'], 'an empty intro is no intro');
+    SurveyPages::deleteTranslation($p2, 'de');
+    same(['en' => 'Second page!'], SurveyPages::find($p2, $sid)['titles'], 'a translation can be removed');
+
+    same(true, SurveyPages::setPosition($p2, $sid, 0), 'move a page');
+    same($p2, SurveyPages::listForSurvey($sid)[0]['id'], 'and it is first now');
+    same(false, SurveyPages::setPosition($p3, $other, 1), 'a page of another survey cannot be moved');
+    same(2, SurveyPages::find($p3, $sid)['position'], 'and was not');
+    SurveyPages::setPosition($p2, $sid, 5);
+
+    // questions sit on pages; the order is page first, then position
+    $qa = Questions::create($sid, 9, false, 'text', $p1);
+    $qb = Questions::create($sid, 1, false, 'text', $p2);
+    $qc = Questions::create($sid, 1, true, 'email', $p1);
+    same([$qc, $qa, $qb], array_column(Questions::listForSurvey($sid), 'id'), 'questions: page order, then position');
+    same([$qb], array_column(Questions::listForSurvey($sid, $p2), 'id'), 'one page only');
+    same([$p1, $p1, $p2], array_column(Questions::listForSurvey($sid), 'page_id'), 'each knows its page');
+    same(10, Questions::nextPosition($sid, $p1), 'the next position is per page');
+    same(2, Questions::nextPosition($sid, $p2), 'also on the other page');
+    same(1, Questions::nextPosition($sid, $p3), 'and on an empty one');
+    throws(InvalidArgumentException::class, fn () => Questions::create($sid, 1, false, 'text', SurveyPages::firstId($other)), 'a question cannot go on a page of another survey');
+    same(2, SurveyPages::find($p1, $sid)['question_count'], 'the question count of a page');
+
+    same(false, SurveyPages::delete($p2, $sid), 'a page with questions cannot be deleted');
+    same(false, SurveyPages::delete($p3, $other), 'neither can a page of another survey');
+    same(true, SurveyPages::delete($p3, $sid), 'an empty page can');
+    Questions::delete($qb, $sid);
+    same(true, SurveyPages::delete($p2, $sid), 'also once its questions are gone');
+    // the last page of a survey stays
+    $solo = Surveys::create('en', 'Solo', 'anonymous', false, $owner);
+    same(false, SurveyPages::delete(SurveyPages::firstId($solo), $solo), 'the last page of a survey cannot be deleted');
+    same(1, count(SurveyPages::listForSurvey($solo)), 'it is still there');
+    foreach ([$sid, $other, $solo] as $s) {
+        Surveys::deleteWithoutResponses($s);
+    }
+});
+
+test('QuestionOptions: keys, labels per locale, order; options only for choice questions', function (): void {
+    [$sid] = survey_test_open('anonymous', false, 0);
+    $text = Questions::create($sid, 1, false, 'text');
+    $single = Questions::create($sid, 2, false, 'single_choice');
+    $multi = Questions::create($sid, 3, false, 'multiselect');
+    same(null, QuestionOptions::add($text, 'yes', 1), 'a text question has no options');
+    same(null, QuestionOptions::add(999999, 'yes', 1), 'nor does a question that does not exist');
+    foreach (['Yes', 'yes please', '-yes', '_yes', '', 'ja!', 'ü', str_repeat('a', 41)] as $bad) {
+        same(null, QuestionOptions::add($single, $bad, 1), 'key refused: ' . json_encode($bad));
+    }
+    $yes = QuestionOptions::add($single, 'yes', 2);
+    $no = QuestionOptions::add($single, 'no', 1);
+    ok($yes !== null && $no !== null, 'valid keys');
+    ok(QuestionOptions::add($single, str_repeat('a', 40), 3) !== null, 'forty characters are fine');
+    ok(QuestionOptions::add($single, 'a-b_c9', 4) !== null, 'letters, digits, - and _');
+    same(null, QuestionOptions::add($single, 'yes', 9), 'a key is unique per question');
+    ok(QuestionOptions::add($multi, 'yes', 1) !== null, 'but another question may use it');
+    same(['no', 'yes', str_repeat('a', 40), 'a-b_c9'], array_column(QuestionOptions::listForQuestion($single), 'key'), 'in order of position');
+
+    QuestionOptions::saveLabel($yes, 'en', 'Yes');
+    QuestionOptions::saveLabel($yes, 'de', 'Ja');
+    QuestionOptions::saveLabel($yes, 'en', 'Yes!');
+    $listed = QuestionOptions::listForQuestion($single);
+    same(['de' => 'Ja', 'en' => 'Yes!'], $listed[1]['labels'], 'labels per locale, upsert replaces');
+    QuestionOptions::deleteLabel($yes, 'de');
+    same(['en' => 'Yes!'], QuestionOptions::listForQuestion($single)[1]['labels'], 'a label can be removed');
+    same(true, QuestionOptions::setPosition($yes, $single, 0), 'move an option');
+    same($yes, QuestionOptions::listForQuestion($single)[0]['id'], 'and it is first');
+    same(false, QuestionOptions::setPosition($yes, $multi, 1), 'an option of another question cannot be moved');
+    same(5, QuestionOptions::nextPosition($single), 'the next position');
+    $all = QuestionOptions::listForSurvey($sid);
+    same([$single, $multi], array_keys($all), 'options of a whole survey: by question');
+    same(array_column($all[$single], 'key'), array_column(Questions::find($single, $sid)['options'], 'key'), 'and Questions::find carries them');
+    same([], Questions::find($text, $sid)['options'], 'a text question has none');
+
+    same('yes-please', QuestionOptions::keyFromLabel($single, 'Yes, please!'), 'a key from a label');
+    QuestionOptions::add($single, 'yes-please', 9);
+    same('yes-please-2', QuestionOptions::keyFromLabel($single, 'Yes, please!'), 'a number is added while the key is taken');
+    same('option', QuestionOptions::keyFromLabel($single, '!!!'), 'nothing usable left');
+    same('option', QuestionOptions::keyFromLabel($single, ''), 'empty');
+    ok(preg_match(QuestionOptions::KEY_PATTERN, QuestionOptions::keyFromLabel($single, str_repeat('Long label ', 20))) === 1, 'a long label still gives a valid key');
+    foreach (['Ünïcode Täst', '日本語', "Tab\tand\nnewline", '---'] as $label) {
+        ok(preg_match(QuestionOptions::KEY_PATTERN, QuestionOptions::keyFromLabel($single, $label)) === 1, 'always a valid key: ' . json_encode($label));
+    }
+
+    same(true, QuestionOptions::delete($no, $single), 'an option nobody chose can be deleted');
+    same(false, QuestionOptions::delete($yes, $multi), 'not through another question');
+    same(['yes'], array_column(QuestionOptions::listForQuestion($multi), 'key'), 'and it is still there');
+    Surveys::deleteWithoutResponses($sid);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM question_options WHERE question_id IN (' . $single . ',' . $multi . ')')->fetchColumn(), 'deleting the survey takes the options along');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM option_translations WHERE label = 'Yes!'")->fetchColumn(), 'and their labels');
+});
+
+test('Responses::submit: single and multiple choices are stored as keys, mirrored in answer_options, and a chosen option cannot be deleted', function (): void {
+    [$sid] = survey_test_open('anonymous', false, 0);
+    $text = Questions::create($sid, 1, false, 'text');
+    $single = Questions::create($sid, 2, false, 'single_choice');
+    $multi = Questions::create($sid, 3, false, 'multiselect');
+    $opt = [];
+    foreach (['a', 'b', 'c', 'd'] as $i => $key) {
+        $opt['s' . $key] = QuestionOptions::add($single, $key, $i + 1);
+        $opt['m' . $key] = QuestionOptions::add($multi, $key, $i + 1);
+    }
+    $r = Responses::submit($sid, null, null, 'en', [$text => 'hello', $single => 'b', $multi => ['c', 'a']]);
+    ok($r !== null, 'stored');
+    $response = Responses::find($r);
+    same([$text => 'hello', $single => 'b', $multi => '["c","a"]'], $response['answers'], 'a key, and a JSON array of keys');
+    same(['["c","a"]'], [json_encode(json_decode($response['answers'][$multi]))], 'valid JSON');
+    $chosen = db()->prepare('SELECT ao.option_id FROM answer_options ao JOIN answers a ON a.id = ao.answer_id WHERE a.response_id = ? ORDER BY ao.option_id');
+    $chosen->execute([$r]);
+    $expected = [$opt['sb'], $opt['ma'], $opt['mc']];
+    sort($expected);
+    same($expected, array_map('intval', $chosen->fetchAll(PDO::FETCH_COLUMN)), 'one answer_options row per chosen option');
+    same(1, (int) db()->query('SELECT COUNT(*) FROM answers WHERE response_id = ' . $r . ' AND question_id = ' . $multi)->fetchColumn(), 'still one answers row per question');
+    throws(PDOException::class, fn () => db()->prepare('INSERT INTO answers (response_id, question_id, value) VALUES (?, ?, ?)')->execute([$r, $multi, '["d"]']), 'UNIQUE (response_id, question_id) is intact');
+
+    // what is not an option of the question is not stored at all
+    $r2 = Responses::submit($sid, null, null, 'en', [$single => 'zzz', $multi => ['a', 'zzz'], $text => 'x']);
+    same([$text => 'x'], Responses::find($r2)['answers'], 'an unknown key: the answer is dropped, the rest is kept');
+    $r3 = Responses::submit($sid, null, null, 'en', [$single => ['a'], $multi => 'a', $text => ['x']]);
+    same([], Responses::find($r3)['answers'], 'wrong shapes are not stored');
+    $r4 = Responses::submit($sid, null, null, 'en', [$multi => [], $single => '']);
+    same([], Responses::find($r4)['answers'], 'nothing chosen: no answer');
+    $mine = Questions::create(Surveys::create('en', 'Another', 'anonymous', false, survey_test_owner()), 1, false, 'single_choice');
+    $r5 = Responses::submit($sid, null, null, 'en', [$mine => 'a']);
+    same([], Responses::find($r5)['answers'], 'a question of another survey is ignored');
+
+    // a chosen option is protected, by the foreign key and by the repository
+    same(false, QuestionOptions::delete($opt['sb'], $single), 'chosen: the repository refuses');
+    same(false, QuestionOptions::delete($opt['ma'], $multi), 'also in a multiselect');
+    throws(PDOException::class, fn () => db()->exec('DELETE FROM question_options WHERE id = ' . $opt['mc']), 'and the foreign key itself is RESTRICT');
+    same(true, QuestionOptions::delete($opt['sd'], $single), 'an option nobody chose can go');
+    same(2, QuestionOptions::listForQuestion($multi)[0]['answer_count'] + QuestionOptions::listForQuestion($multi)[2]['answer_count'], 'the answer count of an option');
+    same(false, Questions::delete($single, $sid), 'a question with answers still cannot be deleted');
+    // removing the response frees the options
+    db()->exec('DELETE FROM responses WHERE id = ' . $r);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM answer_options')->fetchColumn(), 'the choices go with the response');
+    same(true, QuestionOptions::delete($opt['sb'], $single), 'and then the option can be deleted');
+    db()->exec('DELETE FROM responses');
+    Surveys::deleteWithoutResponses($sid);
 });

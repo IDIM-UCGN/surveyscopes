@@ -35,6 +35,7 @@ final class Surveys
                 ->execute([bin2hex(random_bytes(16)), $defaultLocale, $mode, $isPublic ? 1 : 0, $createdBy, $now, $now]);
             $id = (int) db()->lastInsertId();
             self::saveTranslation($id, $defaultLocale, $title, null);
+            SurveyPages::create($id, 1); // every survey has a first page
             if ($own) {
                 db()->commit();
             }

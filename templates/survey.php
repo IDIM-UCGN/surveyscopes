@@ -7,6 +7,8 @@ declare(strict_types=1);
  * @var array $survey @var array{title: string, description: string} $text @var list<array> $questions
  * @var bool $identified @var ?string $fallbackLocale @var string $action @var array<int, string> $values
  * @var ?string $error @var ?string $formToken (anonymous surveys only)
+ * @var list<array> $surveyPages pages that have questions: id, title, intro, questions (with prompt and options)
+ * @var array<int, string> $fieldErrors question id => message key
  */
 ?>
 <main class="container py-5">
@@ -44,11 +46,16 @@ declare(strict_types=1);
 <?php else: ?>
                 <input type="hidden" name="_form" value="<?= e((string) $formToken) ?>">
 <?php endif; ?>
-<?php foreach ($questions as $q): ?>
-                <div class="mb-4">
-                    <label class="form-label fw-semibold" for="q-<?= (int) $q['id'] ?>"><?= e($q['prompt']) ?><?= $q['required'] ? ' <span class="text-danger" aria-hidden="true">*</span><span class="visually-hidden"> (' . t('survey.required') . ')</span>' : '' ?></label>
-                    <textarea class="form-control" id="q-<?= (int) $q['id'] ?>" name="q[<?= (int) $q['id'] ?>]" rows="3" maxlength="<?= SS_ANSWER_MAX ?>"<?= $q['required'] ? ' required' : '' ?>><?= e((string) ($values[$q['id']] ?? '')) ?></textarea>
-                </div>
+<?php foreach ($surveyPages as $surveyPage): ?>
+<?php if ($surveyPage['title'] !== ''): ?>
+                <h2 class="h4 mt-4 mb-2"><?= e($surveyPage['title']) ?></h2>
+<?php endif; ?>
+<?php if ($surveyPage['intro'] !== ''): ?>
+                <p class="mb-3"><?= nl2br(e($surveyPage['intro'])) ?></p>
+<?php endif; ?>
+<?php foreach ($surveyPage['questions'] as $q): ?>
+<?php require __DIR__ . '/partials/question.php'; ?>
+<?php endforeach; ?>
 <?php endforeach; ?>
                 <?php /* Last field of the form: if the server cut the request off (max_input_vars), this is what is missing. */ ?>
                 <input type="hidden" name="_end" value="1">

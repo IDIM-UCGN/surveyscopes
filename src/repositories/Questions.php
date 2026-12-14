@@ -3,48 +3,71 @@
 declare(strict_types=1);
 
 /**
- * Questions of a survey and their prompts per locale. Only the type 'text'
- * exists for now (see migration 0006). A question that has answers cannot be
- * deleted, so no answer data is ever lost by editing a survey.
+ * Questions of a survey, the page each is on, and their prompts per locale. Types: text, email,
+ * integer, single_choice and multiselect (the last two have options, see QuestionOptions). A
+ * question that has answers cannot be deleted, so no answer data is ever lost by editing a survey.
  */
 final class Questions
 {
-    public const TYPES = ['text'];
+    public const TYPES = ['text', 'email', 'integer', 'single_choice', 'multiselect'];
+    /** The types that have options. */
+    public const CHOICE_TYPES = ['single_choice', 'multiselect'];
 
     /** Characters; the prompt column is VARCHAR(1000). */
     public const PROMPT_MAX = 1000;
     public const POSITION_MAX = 9999;
 
     /**
-     * The questions of a survey in order: ['id', 'position', 'type', 'required',
-     * 'answer_count', 'prompts' => ['de' => '…', 'en' => '…']].
+     * The questions of a survey in order (page, then position; or of one page only): ['id', 'page_id',
+     * 'position', 'type', 'required', 'answer_count', 'prompts' => ['de' => '…', 'en' => '…'],
+     * 'options' => list from QuestionOptions::listForQuestion() (empty unless a choice question)].
      */
-    public static function listForSurvey(int $surveyId): array
+    public static function listForSurvey(int $surveyId, ?int $pageId = null): array
     {
-        $stmt = db()->prepare('SELECT q.id, q.position, q.type, q.required,
+        $stmt = db()->prepare('SELECT q.id, q.page_id, q.position, q.type, q.required,
                 (SELECT COUNT(*) FROM answers a WHERE a.question_id = q.id) AS answer_count
-            FROM questions q WHERE q.survey_id = ? ORDER BY q.position ASC, q.id ASC');
-        $stmt->execute([$surveyId]);
+            FROM questions q JOIN survey_pages p ON p.id = q.page_id
+            WHERE q.survey_id = ?' . ($pageId !== null ? ' AND q.page_id = ?' : '') . '
+            ORDER BY p.position ASC, p.id ASC, q.position ASC, q.id ASC');
+        $stmt->execute($pageId !== null ? [$surveyId, $pageId] : [$surveyId]);
         $questions = [];
         foreach ($stmt->fetchAll() as $row) {
             $questions[(int) $row['id']] = [
                 'id' => (int) $row['id'],
+                'page_id' => (int) $row['page_id'],
                 'position' => (int) $row['position'],
                 'type' => (string) $row['type'],
                 'required' => (int) $row['required'] === 1,
                 'answer_count' => (int) $row['answer_count'],
                 'prompts' => [],
+                'options' => [],
             ];
         }
         if ($questions !== []) {
             $prompts = db()->prepare('SELECT t.question_id, t.locale, t.prompt FROM question_translations t
-                JOIN questions q ON q.id = t.question_id WHERE q.survey_id = ? ORDER BY t.locale');
-            $prompts->execute([$surveyId]);
+                JOIN questions q ON q.id = t.question_id WHERE q.survey_id = ?' . ($pageId !== null ? ' AND q.page_id = ?' : '') . ' ORDER BY t.locale');
+            $prompts->execute($pageId !== null ? [$surveyId, $pageId] : [$surveyId]);
             foreach ($prompts->fetchAll() as $row) {
                 $questions[(int) $row['question_id']]['prompts'][(string) $row['locale']] = (string) $row['prompt'];
             }
+            foreach (QuestionOptions::listForSurvey($surveyId) as $questionId => $options) {
+                if (isset($questions[$questionId])) {
+                    $questions[$questionId]['options'] = $options;
+                }
+            }
         }
         return array_values($questions);
+    }
+
+    /** One question of the survey (as listForSurvey() returns it), or null. */
+    public static function find(int $id, int $surveyId): ?array
+    {
+        foreach (self::listForSurvey($surveyId) as $question) {
+            if ($question['id'] === $id) {
+                return $question;
+            }
+        }
+        return null;
     }
 
     public static function count(int $surveyId): int
@@ -54,24 +77,34 @@ final class Questions
         return (int) $stmt->fetchColumn();
     }
 
-    /** The position after the last question. */
-    public static function nextPosition(int $surveyId): int
+    /** The position after the last question of the page (of the first page if none is given). */
+    public static function nextPosition(int $surveyId, ?int $pageId = null): int
     {
-        $stmt = db()->prepare('SELECT COALESCE(MAX(position), 0) + 1 FROM questions WHERE survey_id = ?');
-        $stmt->execute([$surveyId]);
+        $stmt = db()->prepare('SELECT COALESCE(MAX(position), 0) + 1 FROM questions WHERE survey_id = ? AND page_id = ?');
+        $stmt->execute([$surveyId, $pageId ?? SurveyPages::firstId($surveyId)]);
         return min(self::POSITION_MAX, (int) $stmt->fetchColumn());
     }
 
-    /** Add a text question (no prompt yet; see savePrompt()); returns its id. */
-    public static function create(int $surveyId, int $position, bool $required): int
+    /**
+     * Add a question (no prompt yet; see savePrompt()) at the end of the page, or of the first page if
+     * none is given; returns its id. $type is one of TYPES (anything else throws); the page must
+     * belong to the survey.
+     */
+    public static function create(int $surveyId, int $position, bool $required, string $type = 'text', ?int $pageId = null): int
     {
+        if (!in_array($type, self::TYPES, true)) {
+            throw new InvalidArgumentException('Unknown question type.');
+        }
+        $pageId ??= SurveyPages::firstId($surveyId);
+        if (SurveyPages::find($pageId, $surveyId) === null) {
+            throw new InvalidArgumentException('The page does not belong to the survey.');
+        }
         $now = db_now();
-        db()->prepare("INSERT INTO questions (survey_id, position, type, required, created_at, updated_at)
-            VALUES (?, ?, 'text', ?, ?, ?)")
-            ->execute([$surveyId, max(0, min(self::POSITION_MAX, $position)), $required ? 1 : 0, $now, $now]);
+        db()->prepare('INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$surveyId, $pageId, max(0, min(self::POSITION_MAX, $position)), $type, $required ? 1 : 0, $now, $now]);
         return (int) db()->lastInsertId();
     }
-
     /** Position and required flag; the question must belong to the survey (false if not). */
     public static function update(int $id, int $surveyId, int $position, bool $required): bool
     {

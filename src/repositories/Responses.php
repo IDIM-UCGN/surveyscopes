@@ -10,7 +10,8 @@ final class Responses
 {
     /**
      * Store one response with its answers ($answers: question id => text, only
-     * answered questions). The survey row is locked for the transaction and checked
+     * answered questions; for a multiselect question a list of option keys, for a single_choice
+     * question the option key; the choices are also written to answer_options). The survey row is locked for the transaction and checked
      * again: it must still be open, and the caller's identity must fit the answer
      * mode (anonymous: nobody; identified: a signed-in user who has not answered yet).
      * $userId is the signed-in users.id and $memberId the member of the same address, if
@@ -68,13 +69,38 @@ final class Responses
             }
             $responseId = (int) db()->lastInsertId();
 
-            $valid = db()->prepare('SELECT id FROM questions WHERE survey_id = ?');
-            $valid->execute([$surveyId]);
-            $questionIds = array_map('intval', $valid->fetchAll(PDO::FETCH_COLUMN));
+            $types = db()->prepare('SELECT id, type FROM questions WHERE survey_id = ?');
+            $types->execute([$surveyId]);
+            $typeOf = [];
+            foreach ($types->fetchAll() as $row) {
+                $typeOf[(int) $row['id']] = (string) $row['type'];
+            }
             $insert = db()->prepare('INSERT INTO answers (response_id, question_id, value) VALUES (?, ?, ?)');
+            $chose = db()->prepare('INSERT INTO answer_options (answer_id, option_id) VALUES (?, ?)');
+            $optionIds = db()->prepare('SELECT value_key, id FROM question_options WHERE question_id = ?');
             foreach ($answers as $questionId => $value) {
-                if (in_array((int) $questionId, $questionIds, true) && is_string($value) && $value !== '') {
-                    $insert->execute([$responseId, (int) $questionId, $value]);
+                $questionId = (int) $questionId;
+                if (!isset($typeOf[$questionId])) {
+                    continue; // not a question of this survey
+                }
+                if (!in_array($typeOf[$questionId], Questions::CHOICE_TYPES, true)) {
+                    if (is_string($value) && $value !== '') {
+                        $insert->execute([$responseId, $questionId, $value]);
+                    }
+                    continue;
+                }
+                // single_choice: the option key; multiselect: a list of keys, stored as a JSON array
+                $keys = $typeOf[$questionId] === 'multiselect' ? (is_array($value) ? array_values($value) : []) : (is_string($value) && $value !== '' ? [$value] : []);
+                $optionIds->execute([$questionId]);
+                $known = $optionIds->fetchAll(PDO::FETCH_KEY_PAIR);
+                $keys = array_values(array_unique(array_filter($keys, 'is_string')));
+                if ($keys === [] || array_diff($keys, array_map('strval', array_keys($known))) !== []) {
+                    continue; // nothing chosen, or a key that is not an option of the question: not stored
+                }
+                $insert->execute([$responseId, $questionId, $typeOf[$questionId] === 'multiselect' ? json_encode($keys, JSON_THROW_ON_ERROR) : $keys[0]]);
+                $answerId = (int) db()->lastInsertId();
+                foreach ($keys as $key) {
+                    $chose->execute([$answerId, (int) $known[$key]]);
                 }
             }
             // When the first response arrived: a record only, nothing is gated on it (mode and visibility stay editable).
@@ -134,7 +160,7 @@ final class Responses
         if (!is_array($row)) {
             return null;
         }
-        $answers = db()->prepare('SELECT question_id, value FROM answers WHERE response_id = ?');
+        $answers = db()->prepare('SELECT question_id, value FROM answers WHERE response_id = ? ORDER BY id');
         $answers->execute([$id]);
         $row['answers'] = [];
         foreach ($answers->fetchAll() as $a) {

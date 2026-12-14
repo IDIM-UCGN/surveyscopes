@@ -1009,3 +1009,113 @@ test('admin search destinations: a hand-kept list, so every entry must still lea
         ok(array_filter(SS_ADMIN_DESTINATIONS, static fn (array $d): bool => $d[1] === $route) !== [], $route . ' is in the search list');
     }
 });
+/* ------------------------------------------------------------ survey answers (all question types) */
+
+/** A question as Questions::listForSurvey() returns it, for the validator tests. */
+function unit_question(int $id, string $type, bool $required = false, array $keys = []): array
+{
+    $options = [];
+    foreach ($keys as $i => $key) {
+        $options[] = ['id' => $i + 1, 'position' => $i + 1, 'key' => $key, 'labels' => [], 'answer_count' => 0];
+    }
+    return ['id' => $id, 'type' => $type, 'required' => $required, 'options' => $options];
+}
+
+test('survey_validate_answers: text', function (): void {
+    $q = [unit_question(1, 'text'), unit_question(2, 'text', true)];
+    $r = survey_validate_answers($q, ['1' => "  two\r\nlines ", '2' => 'x']);
+    same([1 => "two\nlines", 2 => 'x'], $r['answers'], 'cleaned like before: line breaks kept, ends trimmed');
+    same([], $r['errors'], 'no errors');
+    $r = survey_validate_answers($q, ['1' => '   ', '2' => '  ']);
+    same([], $r['answers'], 'blank is not an answer');
+    same([2 => 'survey.required_missing'], $r['errors'], 'only the required one is an error');
+    $r = survey_validate_answers($q, ['1' => str_repeat('a', SS_ANSWER_MAX + 1), '2' => "bad \xff utf8"]);
+    same([1 => 'survey.invalid_answer', 2 => 'survey.invalid_answer'], $r['errors'], 'too long, and not UTF-8');
+    same(SS_ANSWER_MAX + 1, mb_strlen($r['values'][1], 'UTF-8'), 'what is shown again is cut to a safe length');
+    $r = survey_validate_answers($q, ['2' => ['a'], '1' => ['b']]);
+    same([2 => 'survey.required_missing'], $r['errors'], 'an array where text is expected counts as not answered');
+    $r = survey_validate_answers($q, ['2' => 'ok', '99' => 'not a question of this survey']);
+    same([2 => 'ok'], $r['answers'], 'unknown question ids are ignored');
+});
+
+test('survey_validate_answers: email', function (): void {
+    $q = [unit_question(1, 'email'), unit_question(2, 'email', true)];
+    $r = survey_validate_answers($q, ['1' => ' Ann.Lee+x@Example.org ', '2' => 'b@c.de']);
+    same([1 => 'Ann.Lee+x@Example.org', 2 => 'b@c.de'], $r['answers'], 'trimmed, otherwise as typed');
+    foreach (['plain', 'a@b', 'a@b..org', '@b.org', 'a@.org', 'a b@c.org', 'ä@b.org', 'a@bü.org', 'a@b.org, c@d.org', '<a@b.org>', str_repeat('a', 65) . '@b.org', str_repeat('a', 250) . '@b.org'] as $bad) {
+        same([1 => 'survey.invalid_email'], survey_validate_answers([unit_question(1, 'email')], ['1' => $bad])['errors'], 'refused: ' . substr($bad, 0, 20));
+    }
+    same([1 => 'survey.invalid_email'], survey_validate_answers([unit_question(1, 'email')], ['1' => "a\xff@b.org"])['errors'], 'not UTF-8');
+    same([], survey_validate_answers($q, ['2' => 'b@c.de'])['errors'], 'an optional address may be left out');
+    same([2 => 'survey.required_missing'], survey_validate_answers($q, ['1' => 'a@b.org'])['errors'], 'a required one may not');
+});
+
+test('survey_validate_answers: integer', function (): void {
+    $one = static fn (string $v): array => survey_validate_answers([unit_question(1, 'integer')], ['1' => $v]);
+    foreach (['42' => '42', '-7' => '-7', ' 12 ' => '12', '007' => '7', '-0' => '0', '0' => '0', '999999999999999' => '999999999999999', '-999999999999999' => '-999999999999999'] as $in => $stored) {
+        same([1 => $stored], $one((string) $in)['answers'], 'stored: ' . json_encode($in));
+    }
+    foreach (['1.5', '1,5', '1e3', '12a', 'a12', '+5', '--5', '- 5', '1 2', '0x1A', '1000000000000000', "\u{0663}", '1_000'] as $bad) {
+        same([1 => 'survey.invalid_integer'], $one($bad)['errors'], 'refused: ' . json_encode($bad));
+    }
+    same([], $one('')['errors'] + $one('  ')['answers'], 'blank: not answered, no error');
+    same([1 => 'survey.required_missing'], survey_validate_answers([unit_question(1, 'integer', true)], ['1' => ''])['errors'], 'blank and required');
+    same('0', $one('0')['answers'][1], 'zero is an answer (not "empty")');
+});
+
+test('survey_validate_answers: single_choice', function (): void {
+    $q = [unit_question(1, 'single_choice', false, ['yes', 'no']), unit_question(2, 'single_choice', true, ['a', 'b'])];
+    $r = survey_validate_answers($q, ['1' => 'no', '2' => 'a']);
+    same([1 => 'no', 2 => 'a'], $r['answers'], 'the option key is stored');
+    foreach (['maybe', 'YES', ' yes', 'yes ', '0', 'a'] as $bad) {
+        same(['1' => 'survey.invalid_choice'], array_map('strval', survey_validate_answers([$q[0]], ['1' => $bad])['errors']), 'not an option of this question: ' . json_encode($bad));
+    }
+    same([2 => 'survey.required_missing'], survey_validate_answers($q, ['1' => ''])['errors'], 'blank: only the required one is an error');
+    same([1 => 'survey.required_missing'], survey_validate_answers([unit_question(1, 'single_choice', true, ['a'])], ['1' => ['a']])['errors'], 'an array is not a choice');
+    same([], survey_validate_answers([unit_question(1, 'single_choice', false, [])], ['1' => ''])['errors'], 'a question without options can be left blank');
+});
+
+test('survey_validate_answers: multiselect', function (): void {
+    $q = unit_question(1, 'multiselect', false, ['a', 'b', 'c']);
+    $one = static fn (mixed $v, ?array $question = null): array => survey_validate_answers([$question ?? $q], ['1' => $v]);
+    same([1 => ['a', 'c']], $one(['a', 'c'])['answers'], 'a list of keys');
+    same([1 => ['a', 'c']], $one(['c', 'a'])['answers'], 'in the order of the options, not of the request');
+    same([1 => ['b']], $one(['b', 'b', 'b'])['answers'], 'each at most once');
+    same([1 => ['b']], $one('b')['answers'], 'a single string is one choice');
+    same([], $one([])['answers'] + $one([])['errors'], 'nothing chosen: no answer, no error');
+    same([], $one('')['answers'], 'an empty string: no answer');
+    foreach ([['a', 'x'], ['x'], ['A'], [1], [['a']], ['a', null], ['a', ['b']], [' a']] as $bad) {
+        same([1 => 'survey.invalid_choice'], $one($bad)['errors'], 'refused: ' . json_encode($bad));
+    }
+    same([1 => 'survey.required_missing'], $one([], unit_question(1, 'multiselect', true, ['a']))['errors'], 'required and nothing chosen');
+    same([1 => 'survey.required_missing'], $one('', unit_question(1, 'multiselect', true, ['a']))['errors'], 'required and blank');
+    $r = $one(['a', 'x']);
+    same([1 => ['a', 'x']], $r['values'], 'what was sent is shown again');
+    same(200, count($one(array_fill(0, 500, 'a'))['values'][1]), 'and cut to a safe number of entries');
+});
+
+test('survey_first_error: a wrong value is reported before a missing one', function (): void {
+    same(null, survey_first_error([]), 'no errors');
+    same('survey.required_missing', survey_first_error([1 => 'survey.required_missing', 2 => 'survey.required_missing']), 'only missing answers');
+    same('survey.invalid_email', survey_first_error([1 => 'survey.required_missing', 2 => 'survey.invalid_email']), 'a wrong value first');
+    same('survey.invalid_integer', survey_first_error([1 => 'survey.invalid_integer', 2 => 'survey.invalid_email']), 'the first wrong one');
+    $r = survey_validate_answers([unit_question(1, 'email', true), unit_question(2, 'integer'), unit_question(3, 'text')], ['1' => '', '2' => 'x', '3' => 'fine']);
+    same([1 => 'survey.required_missing', 2 => 'survey.invalid_integer'], $r['errors'], 'every question has its own error');
+    same([3 => 'fine'], $r['answers'], 'and the good answer is kept');
+    same('survey.invalid_integer', survey_first_error($r['errors']), 'the form shows the wrong value');
+});
+
+test('the survey form messages and type names exist in both languages', function (): void {
+    $en = require dirname(__DIR__) . '/lang/en.php';
+    $de = require dirname(__DIR__) . '/lang/de.php';
+    $keys = ['survey.invalid_email', 'survey.invalid_integer', 'survey.invalid_choice', 'survey.invalid_answer', 'survey.required_missing', 'survey.submit_incomplete', 'survey.form_incomplete'];
+    foreach (Questions::TYPES as $type) {
+        $keys[] = 'survey.type_' . $type;
+    }
+    foreach ($keys as $key) {
+        ok(isset($en[$key]) && isset($de[$key]) && $en[$key] !== '' && $de[$key] !== '', $key . ' exists in both languages');
+    }
+    foreach (Questions::TYPES as $type) {
+        ok(is_file(dirname(__DIR__) . '/templates/partials/question-' . str_replace('_', '-', $type) . '.php'), 'a form partial for ' . $type);
+    }
+});
