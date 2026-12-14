@@ -132,19 +132,59 @@ final class QuestionOptions
         return true;
     }
 
-    /** Create or replace the label in one locale ($label cleaned and not empty). */
-    public static function saveLabel(int $optionId, string $locale, string $label): void
+    /**
+     * Run $fn under the survey lock (Questions::withSurveyLock()) of the option's question;
+     * $fn gets the question id. An option that does not exist is a no-op.
+     */
+    private static function withQuestionLock(int $optionId, callable $fn): void
     {
-        $now = db_now();
-        db()->prepare('INSERT INTO option_translations (option_id, locale, label, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE label = ?, updated_at = ?')
-            ->execute([$optionId, $locale, $label, $now, $now, $label, $now]);
+        $stmt = db()->prepare('SELECT question_id FROM question_options WHERE id = ?');
+        $stmt->execute([$optionId]);
+        $questionId = $stmt->fetchColumn();
+        if ($questionId === false) {
+            return;
+        }
+        Questions::withSurveyLock((int) $questionId, static fn () => $fn((int) $questionId));
     }
 
+    /**
+     * Create or replace the label in one locale ($label cleaned and not empty). Once the question has
+     * answers the labels of ALL its options are locked: any change throws AnswersLockedException,
+     * except the first label of an option that has none yet (a new option); writing the stored
+     * label again is not a change.
+     */
+    public static function saveLabel(int $optionId, string $locale, string $label): void
+    {
+        self::withQuestionLock($optionId, static function (int $questionId) use ($optionId, $locale, $label): void {
+            $stmt = db()->prepare('SELECT locale, label FROM option_translations WHERE option_id = ?');
+            $stmt->execute([$optionId]);
+            $labels = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+            if (($labels[$locale] ?? null) === $label) {
+                return;
+            }
+            if ($labels !== []) {
+                Questions::assertUnanswered($questionId);
+            }
+            $now = db_now();
+            db()->prepare('INSERT INTO option_translations (option_id, locale, label, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE label = ?, updated_at = ?')
+                ->execute([$optionId, $locale, $label, $now, $now, $label, $now]);
+        });
+    }
+
+    /** Remove the label in one locale; throws AnswersLockedException if the question has answers and the label exists. */
     public static function deleteLabel(int $optionId, string $locale): void
     {
-        db()->prepare('DELETE FROM option_translations WHERE option_id = ? AND locale = ?')->execute([$optionId, $locale]);
+        self::withQuestionLock($optionId, static function (int $questionId) use ($optionId, $locale): void {
+            $stmt = db()->prepare('SELECT 1 FROM option_translations WHERE option_id = ? AND locale = ?');
+            $stmt->execute([$optionId, $locale]);
+            if ($stmt->fetchColumn() === false) {
+                return;
+            }
+            Questions::assertUnanswered($questionId);
+            db()->prepare('DELETE FROM option_translations WHERE option_id = ? AND locale = ?')->execute([$optionId, $locale]);
+        });
     }
 
     /**

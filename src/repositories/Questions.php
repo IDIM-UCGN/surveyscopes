@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+/** Thrown when an edit would change what the recorded answers of a question mean. */
+final class AnswersLockedException extends RuntimeException
+{
+}
+
 /**
  * Questions of a survey, the page each is on, and their prompts per locale. Types: text, email,
  * integer, single_choice and multiselect (the last two have options, see QuestionOptions). A
@@ -105,32 +110,111 @@ final class Questions
             ->execute([$surveyId, $pageId, max(0, min(self::POSITION_MAX, $position)), $type, $required ? 1 : 0, $now, $now]);
         return (int) db()->lastInsertId();
     }
-    /** Position and required flag; the question must belong to the survey (false if not). */
+    /** Whether at least one answer has been recorded for the question (the same check as delete() and answer_count). */
+    public static function hasAnswers(int $questionId): bool
+    {
+        $stmt = db()->prepare('SELECT EXISTS (SELECT 1 FROM answers a WHERE a.question_id = ?)');
+        $stmt->execute([$questionId]);
+        return (int) $stmt->fetchColumn() === 1;
+    }
+
+    /**
+     * Run $fn inside a transaction (this one, or a new one) that holds the lock of the question's
+     * survey row, the lock Responses::submit() takes too: no answer can be recorded between the
+     * has-answers check in $fn and its write. Used by every edit of what an answer means.
+     */
+    public static function withSurveyLock(int $questionId, callable $fn): mixed
+    {
+        $own = !db()->inTransaction();
+        if ($own) {
+            db()->beginTransaction();
+        }
+        try {
+            $stmt = db()->prepare('SELECT survey_id FROM questions WHERE id = ?');
+            $stmt->execute([$questionId]);
+            $surveyId = $stmt->fetchColumn();
+            if ($surveyId !== false) {
+                db()->prepare('SELECT id FROM surveys WHERE id = ? FOR UPDATE')->execute([(int) $surveyId]);
+            }
+            $result = $fn();
+            if ($own) {
+                db()->commit();
+            }
+            return $result;
+        } catch (Throwable $e) {
+            if ($own && db()->inTransaction()) {
+                db()->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /** Throws AnswersLockedException if the question has answers. Call inside withSurveyLock(). */
+    public static function assertUnanswered(int $questionId): void
+    {
+        if (self::hasAnswers($questionId)) {
+            throw new AnswersLockedException('The question has answers: its wording is locked.');
+        }
+    }
+
+    /**
+     * Position and required flag; the question must belong to the survey (false if not). The position
+     * is always saved; a changed required flag is refused (AnswersLockedException) once the question
+     * has answers. Saving the current flag again is not a change.
+     */
     public static function update(int $id, int $surveyId, int $position, bool $required): bool
     {
-        $stmt = db()->prepare('SELECT id FROM questions WHERE id = ? AND survey_id = ?');
-        $stmt->execute([$id, $surveyId]);
-        if ($stmt->fetchColumn() === false) {
-            return false;
-        }
-        db()->prepare('UPDATE questions SET position = ?, required = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
-            ->execute([max(0, min(self::POSITION_MAX, $position)), $required ? 1 : 0, db_now(), $id, $surveyId]);
-        return true;
+        return (bool) self::withSurveyLock($id, static function () use ($id, $surveyId, $position, $required): bool {
+            $stmt = db()->prepare('SELECT required FROM questions WHERE id = ? AND survey_id = ?');
+            $stmt->execute([$id, $surveyId]);
+            $current = $stmt->fetchColumn();
+            if ($current === false) {
+                return false;
+            }
+            if (((int) $current === 1) !== $required) {
+                self::assertUnanswered($id);
+            }
+            db()->prepare('UPDATE questions SET position = ?, required = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
+                ->execute([max(0, min(self::POSITION_MAX, $position)), $required ? 1 : 0, db_now(), $id, $surveyId]);
+            return true;
+        });
     }
 
-    /** Create or replace the prompt in one locale ($prompt cleaned and not empty). */
+    /**
+     * Create or replace the prompt in one locale ($prompt cleaned and not empty). Once the question
+     * has answers any change, adding a language included, throws AnswersLockedException; writing
+     * the text that is stored already is not a change.
+     */
     public static function savePrompt(int $questionId, string $locale, string $prompt): void
     {
-        $now = db_now();
-        db()->prepare('INSERT INTO question_translations (question_id, locale, prompt, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE prompt = ?, updated_at = ?')
-            ->execute([$questionId, $locale, $prompt, $now, $now, $prompt, $now]);
+        self::withSurveyLock($questionId, static function () use ($questionId, $locale, $prompt): void {
+            $stmt = db()->prepare('SELECT prompt FROM question_translations WHERE question_id = ? AND locale = ?');
+            $stmt->execute([$questionId, $locale]);
+            $current = $stmt->fetchColumn();
+            if ($current === $prompt) {
+                return;
+            }
+            self::assertUnanswered($questionId);
+            $now = db_now();
+            db()->prepare('INSERT INTO question_translations (question_id, locale, prompt, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE prompt = ?, updated_at = ?')
+                ->execute([$questionId, $locale, $prompt, $now, $now, $prompt, $now]);
+        });
     }
 
+    /** Remove the prompt in one locale; throws AnswersLockedException if the question has answers and the prompt exists. */
     public static function deletePrompt(int $questionId, string $locale): void
     {
-        db()->prepare('DELETE FROM question_translations WHERE question_id = ? AND locale = ?')->execute([$questionId, $locale]);
+        self::withSurveyLock($questionId, static function () use ($questionId, $locale): void {
+            $stmt = db()->prepare('SELECT 1 FROM question_translations WHERE question_id = ? AND locale = ?');
+            $stmt->execute([$questionId, $locale]);
+            if ($stmt->fetchColumn() === false) {
+                return;
+            }
+            self::assertUnanswered($questionId);
+            db()->prepare('DELETE FROM question_translations WHERE question_id = ? AND locale = ?')->execute([$questionId, $locale]);
+        });
     }
 
     /**

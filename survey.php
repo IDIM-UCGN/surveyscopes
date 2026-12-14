@@ -51,7 +51,15 @@ $locale = survey_display_locale($survey, $translations, lang());
 $text = $translations[$locale] ?? ['title' => '', 'description' => ''];
 $questions = Questions::listForSurvey($survey['id']);
 // Texts in the display language, else in the survey's own language.
-$inLocale = static fn (array $byLocale): string => (string) ($byLocale[$locale] ?? $byLocale[$survey['default_locale']] ?? '');
+// $mixed: some text of this page was not available in $locale and is shown in the survey's own language.
+$mixed = false;
+$inLocale = static function (array $byLocale) use ($locale, $survey, &$mixed): string {
+    if (isset($byLocale[$locale])) {
+        return (string) $byLocale[$locale];
+    }
+    $mixed = $mixed || ($locale !== $survey['default_locale'] && isset($byLocale[$survey['default_locale']]));
+    return (string) ($byLocale[$survey['default_locale']] ?? '');
+};
 $shown = array_map(static fn (array $q): array => $q + ['prompt' => $inLocale($q['prompts'])], $questions);
 foreach ($shown as $i => $q) {
     $shown[$i]['options'] = array_map(static fn (array $o): array => $o + ['label' => $inLocale($o['labels']) ?: $o['key']], $q['options']);
@@ -72,6 +80,7 @@ $page += [
     'surveyPages' => $surveyPages,
     'fieldErrors' => [],
     'fallbackLocale' => $locale !== lang() ? $locale : null,
+    'mixedLanguage' => $locale === lang() && $mixed ? (string) $survey['default_locale'] : null, // the whole-survey notice covers the other case
     'identified' => $identified,
     'action' => $self,
     'values' => [],

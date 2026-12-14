@@ -179,6 +179,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if (db()->inTransaction()) {
                 db()->rollBack();
             }
+            if ($e instanceof AnswersLockedException) { // a question with answers: wording and required flag are locked; nothing was saved
+                $back('survey.question_locked');
+            }
             throw $e;
         }
         if (isset($newId) && in_array($newType, Questions::CHOICE_TYPES, true)) {
@@ -324,6 +327,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         } catch (Throwable $e) {
             if (db()->inTransaction()) {
                 db()->rollBack();
+            }
+            if ($e instanceof AnswersLockedException) { // the labels of a question with answers are locked; nothing was saved
+                $back('survey.option_locked');
             }
             throw $e;
         }

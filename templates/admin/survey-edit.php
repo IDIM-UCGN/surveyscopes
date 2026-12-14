@@ -209,16 +209,25 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                             <tr>
                                 <td><input class="form-control" type="number" min="0" max="<?= Questions::POSITION_MAX ?>" name="q_position[<?= $qid ?>]" value="<?= e($typedValue('position', $qid, $q['position'])) ?>" aria-label="<?= t('survey.position') ?>"></td>
                                 <td>
-                                    <input class="form-control" type="text" name="q_prompt[<?= $qid ?>]" value="<?= e($typedValue('prompt', $qid, $q['prompts'][$locale] ?? '')) ?>" maxlength="<?= Questions::PROMPT_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.prompt') ?>"<?= $locale === $default ? ' aria-required="true"' : '' ?><?= isset($q['prompts'][$default]) && $locale !== $default ? ' placeholder="' . e($q['prompts'][$default]) . '"' : '' ?>>
+                                    <input class="form-control" type="text" name="q_prompt[<?= $qid ?>]" value="<?= e($typedValue('prompt', $qid, $q['prompts'][$locale] ?? '')) ?>" maxlength="<?= Questions::PROMPT_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.prompt') ?>"<?= $locale === $default ? ' aria-required="true"' : '' ?><?= isset($q['prompts'][$default]) && $locale !== $default ? ' placeholder="' . e($q['prompts'][$default]) . '"' : '' ?><?= $q['answer_count'] > 0 ? ' readonly aria-describedby="locked-' . $qid . '"' : '' ?>>
 <?php if ($q['answer_count'] > 0): ?>
-                                    <div class="form-text"><?= t('survey.question_answered', ['{count}' => (string) $q['answer_count']]) ?></div>
+                                    <div class="form-text" id="locked-<?= $qid ?>"><?= t('survey.question_locked_hint', ['{count}' => (string) $q['answer_count']]) ?></div>
 <?php endif; ?>
 <?php if (in_array($q['type'], Questions::CHOICE_TYPES, true)): ?>
                                     <div class="form-text"><a href="<?= e($selfBase . ($currentPageId !== $firstPageId ? '&page=' . $currentPageId : '') . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '') . '&question=' . $qid . '#options') ?>"><?= t('survey.options_link', ['{count}' => (string) count($q['options'])]) ?></a></div>
 <?php endif; ?>
                                 </td>
                                 <td><?= t('survey.type_' . $q['type']) ?></td>
-                                <td><input class="form-check-input" type="checkbox" name="q_required[<?= $qid ?>]" value="1"<?= (is_array($typed) ? isset($typed['required'][(string) $qid]) && $typed['required'][(string) $qid] === true : $q['required']) ? ' checked' : '' ?> aria-label="<?= t('survey.required') ?>"></td>
+                                <td>
+<?php if ($q['answer_count'] > 0): /* locked: shown disabled; the hidden field posts the stored state (a disabled box posts nothing) */ ?>
+                                    <input class="form-check-input" type="checkbox" disabled<?= $q['required'] ? ' checked' : '' ?> aria-label="<?= t('survey.required') ?>" aria-describedby="locked-<?= $qid ?>">
+<?php if ($q['required']): ?>
+                                    <input type="hidden" name="q_required[<?= $qid ?>]" value="1">
+<?php endif; ?>
+<?php else: ?>
+                                    <input class="form-check-input" type="checkbox" name="q_required[<?= $qid ?>]" value="1"<?= (is_array($typed) ? isset($typed['required'][(string) $qid]) && $typed['required'][(string) $qid] === true : $q['required']) ? ' checked' : '' ?> aria-label="<?= t('survey.required') ?>">
+<?php endif; ?>
+                                </td>
                                 <td class="text-end">
 <?php if ($q['answer_count'] === 0): ?>
                                     <button class="btn btn-sm btn-outline-danger" type="submit" form="delete-question-<?= $qid ?>"><?= t('survey.delete_question') ?></button>
@@ -273,6 +282,9 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
 <?php if ($optionsQuestion['options'] === []): ?>
                 <p class="text-body-secondary"><?= t('survey.options_none') ?></p>
 <?php else: ?>
+<?php if ($optionsQuestion['answer_count'] > 0): ?>
+                <p class="form-text" role="note"><?= t('survey.options_locked') ?></p>
+<?php endif; ?>
                 <div class="table-responsive">
                     <table class="table align-middle">
                         <thead>
@@ -288,7 +300,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                             <tr>
                                 <td><input class="form-control" type="number" min="0" max="<?= QuestionOptions::POSITION_MAX ?>" name="o_position[<?= $oid ?>]" value="<?= (int) $option['position'] ?>" aria-label="<?= t('survey.position') ?>"></td>
                                 <td>
-                                    <input class="form-control" type="text" name="o_label[<?= $oid ?>]" value="<?= e((string) ($option['labels'][$locale] ?? '')) ?>" maxlength="<?= QuestionOptions::LABEL_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.option_label') ?>"<?= isset($option['labels'][$default]) && $locale !== $default ? ' placeholder="' . e($option['labels'][$default]) . '"' : '' ?>>
+                                    <input class="form-control" type="text" name="o_label[<?= $oid ?>]" value="<?= e((string) ($option['labels'][$locale] ?? '')) ?>" maxlength="<?= QuestionOptions::LABEL_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.option_label') ?>"<?= isset($option['labels'][$default]) && $locale !== $default ? ' placeholder="' . e($option['labels'][$default]) . '"' : '' ?><?= $optionsQuestion['answer_count'] > 0 && $option['labels'] !== [] ? ' readonly' : '' ?>>
 <?php if ($option['answer_count'] > 0): ?>
                                     <div class="form-text"><?= t('survey.question_answered', ['{count}' => (string) $option['answer_count']]) ?></div>
 <?php endif; ?>

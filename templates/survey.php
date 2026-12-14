@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * @var string $state 'form', 'thanks', 'already' or 'unavailable'
  * @var array $survey @var array{title: string, description: string} $text @var list<array> $questions
- * @var bool $identified @var ?string $fallbackLocale @var string $action @var array<int, string> $values
+ * @var bool $identified @var ?string $fallbackLocale @var ?string $mixedLanguage @var string $action @var array<int, string> $values
  * @var ?string $error @var ?string $formToken (anonymous surveys only)
  * @var list<array> $surveyPages pages that have questions: id, title, intro, questions (with prompt and options)
  * @var array<int, string> $fieldErrors question id => message key
@@ -32,6 +32,9 @@ declare(strict_types=1);
 <?php endif; ?>
 <?php if ($fallbackLocale !== null): ?>
             <p class="text-body-secondary small"><?= t('survey.fallback_notice', ['{language}' => locale_name($fallbackLocale)]) ?></p>
+<?php endif; ?>
+<?php if ($mixedLanguage !== null): ?>
+            <p class="text-body-secondary small"><?= t('survey.partial_fallback_notice', ['{language}' => locale_name($mixedLanguage)]) ?></p>
 <?php endif; ?>
             <p class="small text-body-secondary mb-4"><?= t($identified ? 'survey.mode_identified' : 'survey.mode_anonymous') ?></p>
 <?php if ($error !== null): ?>
