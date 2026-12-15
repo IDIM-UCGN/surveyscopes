@@ -50,12 +50,27 @@ $translations = Surveys::translations($survey['id']);
 $locale = survey_display_locale($survey, $translations, lang());
 $text = $translations[$locale] ?? ['title' => '', 'description' => ''];
 $questions = Questions::listForSurvey($survey['id']);
-$prompt = static fn (array $q): string => (string) ($q['prompts'][$locale] ?? $q['prompts'][$survey['default_locale']] ?? '');
+// Texts in the display language, else in the survey's own language.
+$inLocale = static fn (array $byLocale): string => (string) ($byLocale[$locale] ?? $byLocale[$survey['default_locale']] ?? '');
+$shown = array_map(static fn (array $q): array => $q + ['prompt' => $inLocale($q['prompts'])], $questions);
+foreach ($shown as $i => $q) {
+    $shown[$i]['options'] = array_map(static fn (array $o): array => $o + ['label' => $inLocale($o['labels']) ?: $o['key']], $q['options']);
+}
+// The pages with their questions, in order; a page without questions is left out.
+$surveyPages = [];
+foreach (SurveyPages::listForSurvey($survey['id']) as $p) {
+    $onPage = array_values(array_filter($shown, static fn (array $q): bool => $q['page_id'] === $p['id']));
+    if ($onPage !== []) {
+        $surveyPages[] = ['id' => $p['id'], 'title' => $inLocale($p['titles']), 'intro' => $inLocale($p['intros']), 'questions' => $onPage];
+    }
+}
 $page += [
     'pageTitle' => $text['title'],
     'pageDescription' => $text['description'],
     'text' => $text,
-    'questions' => array_map(static fn (array $q): array => $q + ['prompt' => $prompt($q)], $questions),
+    'questions' => $shown,
+    'surveyPages' => $surveyPages,
+    'fieldErrors' => [],
     'fallbackLocale' => $locale !== lang() ? $locale : null,
     'identified' => $identified,
     'action' => $self,
@@ -101,33 +116,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    $given = is_array($_POST['q'] ?? null) ? $_POST['q'] : [];
-    $answers = [];
-    $values = [];
-    $error = null;
-    foreach ($questions as $q) {
-        $raw = $given[(string) $q['id']] ?? '';
-        $raw = is_string($raw) ? $raw : '';
-        $values[$q['id']] = mb_substr($raw, 0, SS_ANSWER_MAX + 1, 'UTF-8');
-        try {
-            $clean = survey_clean_text($raw, SS_ANSWER_MAX);
-        } catch (InvalidArgumentException) {
-            $error = 'survey.invalid_answer';
-            continue;
-        }
-        if ($clean === null && $q['required']) {
-            $error ??= 'survey.required_missing';
-        }
-        if ($clean !== null) {
-            $answers[$q['id']] = $clean;
-        }
-    }
+    $result = survey_validate_answers($questions, is_array($_POST['q'] ?? null) ? $_POST['q'] : []);
+    $error = survey_first_error($result['errors']);
     if ($error !== null) {
         // Shown again with what was typed (no redirect: visitors of anonymous surveys have no session to carry it).
-        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => $error, 'values' => $values]), 422);
+        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => $error, 'values' => $result['values'], 'fieldErrors' => $result['errors']]), 422);
         exit;
     }
-
+    $answers = $result['answers'];
     $id = Responses::submit($survey['id'], $identified ? (int) $user['id'] : null, $identified ? $user['member_id'] : null, $locale, $answers);
     if ($id === null && $identified && Responses::hasResponded($survey['id'], (int) $user['id'], $user['member_id'])) {
         $renderAlready(); // a parallel request of the same person was faster

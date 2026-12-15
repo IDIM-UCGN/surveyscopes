@@ -213,16 +213,19 @@ Core tables (initial migration):
 | `pages` / `page_translations` | `front`, `imprint`, `privacy` × locale: title, body, meta description, `source` |
 | `surveys` | slug, status (`draft`/`open`/`closed`), `is_public`, `default_locale`, opens/closes at, owner |
 | `survey_translations` | survey × locale: title, description, thank-you text |
-| `questions` / `question_translations` | position, type, required, settings JSON / text, help text |
-| `question_options` / `option_translations` | choice options per question / labels |
-| `responses` | survey, locale, submitted_at, optional anonymous token |
-| `answers` | response × question: value (text / option id / JSON for multi) |
+| `survey_pages` / `survey_page_translations` | the pages of a survey (position, import key) / title and intro per locale. Every survey has at least one page; the site's own `pages` / `page_translations` are a different thing |
+| `questions` / `question_translations` | the page a question is on, position, type (`text`, `email`, `integer`, `single_choice`, `multiselect`), required / prompt per locale |
+| `question_options` / `option_translations` | choices of a `single_choice` or `multiselect` question (a machine key, unique per question, never changed) / label per locale |
+| `responses` | survey, locale, date, status, and exactly one of anonymous id, member or user |
+| `answers` | response × question: value as text. `text`, `email`, `integer`: the text; `single_choice`: the option key; `multiselect`: a JSON array of option keys. One row per answered question |
+| `answer_options` | which options an answer chose, as foreign keys (`ON DELETE RESTRICT`: a chosen option cannot be deleted). Written together with `answers.value` |
 | `files` | metadata of uploaded files (path in `uploads/`, mime, size, owner) |
 
 Rules:
 
 - PDO with `ERRMODE_EXCEPTION`, prepared statements only, no string-built SQL.
 - Foreign keys with `ON DELETE` behaviour defined explicitly.
+- **`answer_options` must always agree with `answers.value`.** For a `single_choice` or `multiselect` question the same choice is stored twice on purpose: as option keys in `answers.value` (the key, or a JSON array of keys), and as one `answer_options` row per chosen option. The text is what exports and results read; the rows are what make a chosen option impossible to delete (`ON DELETE RESTRICT`) and "who chose X" an indexed lookup. Because MySQL and MariaDB cannot point a foreign key into a JSON value, nothing in the database keeps the two in step. **Every write path that creates, changes or removes the answers of a response (today only `Responses::submit()`; later maybe drafts, editing until the survey closes, import or correction tools) must change both in the same transaction.** Writing only `answers.value` leaves an option that looks unused and can be deleted, which makes the stored keys point at nothing; writing only `answer_options` loses the answer. Deleting a response removes both (`answer_options.answer_id` is `ON DELETE CASCADE`). When editing of answers is added, it has to delete and re-insert the `answer_options` rows of the changed answer, not only update `answers.value`.
 - No personal data in URLs or logs; IP addresses are not stored with responses.
 
 ## 7. Migrations and updates

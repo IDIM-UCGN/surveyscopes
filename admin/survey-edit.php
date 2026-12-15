@@ -29,20 +29,31 @@ if (!survey_can_edit($user, $survey)) {
 }
 $default = (string) $survey['default_locale'];
 $locale = is_string($_GET['locale'] ?? null) && in_array($_GET['locale'], locales(), true) ? (string) $_GET['locale'] : $default;
-$self = url('admin/survey-edit') . '?id=' . $id . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '');
+// The questions are edited one page at a time (?page=<id>; none means the first page), and the options of
+// a choice question in a card of their own (?question=<id>).
+$firstPageId = SurveyPages::firstId($id);
+$pageInput = $_GET['page'] ?? null;
+$pageId = is_string($pageInput) && ctype_digit($pageInput) && strlen($pageInput) <= 10 && SurveyPages::find((int) $pageInput, $id) !== null ? (int) $pageInput : $firstPageId;
+$urlFor = static fn (?int $forPage = null, ?int $forQuestion = null): string => url('admin/survey-edit') . '?id=' . $id
+    . ($forPage !== null && $forPage !== $firstPageId ? '&page=' . $forPage : '')
+    . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '')
+    . ($forQuestion !== null ? '&question=' . $forQuestion : '');
+$self = $urlFor($pageId);
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     csrf_require();
     $action = is_string($_POST['action'] ?? null) ? (string) $_POST['action'] : '';
     $field = static fn (string $key): string => is_string($_POST[$key] ?? null) ? (string) $_POST[$key] : '';
-    $back = static function (?string $error, string $notice = 'survey.saved', ?array $old = null) use ($self): never {
+    $back = static function (?string $error, string $notice = 'survey.saved', ?array $old = null, ?string $to = null) use (&$self): never {
         flash($error !== null ? 'error' : 'notice', $error ?? $notice);
         if ($error !== null && $old !== null) {
             flash('survey_old', $old);
         }
-        header('Location: ' . $self, true, 303);
+        header('Location: ' . ($to ?? $self), true, 303);
         exit;
     };
+    $positionOf = static fn (mixed $v): ?int => is_string($v) && ctype_digit($v) && strlen($v) <= 4 && (int) $v <= Questions::POSITION_MAX ? (int) $v : null;
+    $idField = static fn (string $key): ?int => is_string($_POST[$key] ?? null) && ctype_digit($_POST[$key]) && strlen($_POST[$key]) <= 10 && (int) $_POST[$key] > 0 ? (int) $_POST[$key] : null;
 
     if ($action === 'save_settings') {
         $status = $field('status');
@@ -94,14 +105,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         if (($_POST['_end'] ?? null) !== '1') {
             $back('survey.form_incomplete');
         }
-        $questions =Questions::listForSurvey($id);
+        $formPage = $idField('page_id');
+        if ($formPage === null || SurveyPages::find($formPage, $id) === null) {
+            $back('survey.invalid_action');
+        }
+        $self = $urlFor($formPage); // back to the page that was edited
+        $questions = Questions::listForSurvey($id, $formPage);
         $positions = is_array($_POST['q_position'] ?? null) ? $_POST['q_position'] : [];
         $required = is_array($_POST['q_required'] ?? null) ? $_POST['q_required'] : [];
         $prompts = is_array($_POST['q_prompt'] ?? null) ? $_POST['q_prompt'] : [];
-        $typed = ['locale' => $locale, 'position' => [], 'prompt' => [], 'required' => [], 'new_prompt' => '', 'new_position' => '', 'new_required' => false];
+        $typed = ['locale' => $locale, 'page_id' => $formPage, 'new_type' => 'text', 'position' => [], 'prompt' => [], 'required' => [], 'new_prompt' => '', 'new_position' => '', 'new_required' => false];
         $plan = [];
         $error = null;
-        $position = static fn (mixed $v): ?int => is_string($v) && ctype_digit($v) && strlen($v) <= 4 && (int) $v <= Questions::POSITION_MAX ? (int) $v : null;
+        $position = $positionOf;
         foreach ($questions as $q) {
             $key = (string) $q['id'];
             $rawPrompt = is_string($prompts[$key] ?? null) ? (string) $prompts[$key] : '';
@@ -135,7 +151,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $error ??= 'survey.invalid_text';
             }
         }
-        $newPosition = $field('new_position') === '' ? Questions::nextPosition($id) : $position($field('new_position'));
+        $newType = $field('new_type') === '' ? 'text' : $field('new_type');
+        $typed['new_type'] = mb_substr($newType, 0, 20, 'UTF-8');
+        if ($newPrompt !== null && !in_array($newType, Questions::TYPES, true)) {
+            $error ??= 'survey.invalid_type';
+        }
+        $newPosition = $field('new_position') === '' ? Questions::nextPosition($id, $formPage) : $position($field('new_position'));
         if ($newPrompt !== null && $newPosition === null) {
             $error ??= 'survey.invalid_position';
         }
@@ -150,8 +171,154 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $clean === null ? Questions::deletePrompt($qid, $locale) : Questions::savePrompt($qid, $locale, $clean);
             }
             if ($newPrompt !== null) {
-                $qid = Questions::create($id, (int) $newPosition, $field('new_required') === '1');
-                Questions::savePrompt($qid, $locale, $newPrompt);
+                $newId = Questions::create($id, (int) $newPosition, $field('new_required') === '1', $newType, $formPage);
+                Questions::savePrompt($newId, $locale, $newPrompt);
+            }
+            db()->commit();
+        } catch (Throwable $e) {
+            if (db()->inTransaction()) {
+                db()->rollBack();
+            }
+            throw $e;
+        }
+        if (isset($newId) && in_array($newType, Questions::CHOICE_TYPES, true)) {
+            $back(null, 'survey.saved_add_options', to: $urlFor($formPage, $newId)); // a choice question needs its options
+        }
+        $back(null);
+    }
+
+    if ($action === 'delete_question') {
+        $qid = $field('question_id');
+        $gone = ctype_digit($qid) && strlen($qid) <= 10 ? Questions::find((int) $qid, $id) : null;
+        if ($gone !== null) {
+            $self = $urlFor($gone['page_id']); // back to the page the question was on
+        }
+        if ($gone !== null && Questions::delete((int) $qid, $id)) {
+            $back(null, 'survey.question_deleted');
+        }
+        $back('survey.question_not_deleted'); // it has answers, or it is not a question of this survey
+    }
+
+    if ($action === 'add_page') {
+        try {
+            $newTitle = survey_clean_line($field('new_page_title'), SurveyPages::TITLE_MAX);
+        } catch (InvalidArgumentException) {
+            $back('survey.invalid_text');
+        }
+        $newPosition = $field('new_page_position') === '' ? SurveyPages::nextPosition($id) : $positionOf($field('new_page_position'));
+        if ($newPosition === null) {
+            $back('survey.invalid_position');
+        }
+        $newPage = SurveyPages::create($id, $newPosition);
+        if ($newTitle !== null) {
+            SurveyPages::saveTranslation($newPage, $locale, $newTitle, null);
+        }
+        $back(null, 'survey.page_added', to: $urlFor($newPage));
+    }
+
+    if ($action === 'save_page') {
+        $formPage = $idField('page_id');
+        if ($formPage === null || SurveyPages::find($formPage, $id) === null) {
+            $back('survey.invalid_action');
+        }
+        $self = $urlFor($formPage);
+        $positionValue = $positionOf($field('page_position'));
+        try {
+            $pageTitle = survey_clean_line($field('page_title'), SurveyPages::TITLE_MAX);
+            $pageIntro = survey_clean_text($field('page_intro'), SurveyPages::INTRO_MAX);
+        } catch (InvalidArgumentException) {
+            $back('survey.invalid_text');
+        }
+        if ($positionValue === null) {
+            $back('survey.invalid_position');
+        }
+        if ($pageTitle === null && $pageIntro !== null) {
+            $back('survey.page_title_needed');
+        }
+        SurveyPages::setPosition($formPage, $id, $positionValue);
+        $pageTitle === null ? SurveyPages::deleteTranslation($formPage, $locale) : SurveyPages::saveTranslation($formPage, $locale, $pageTitle, $pageIntro);
+        $back(null);
+    }
+
+    if ($action === 'delete_page') {
+        $formPage = $idField('page_id');
+        if ($formPage !== null && SurveyPages::delete($formPage, $id)) {
+            $back(null, 'survey.page_deleted', to: $urlFor());
+        }
+        $back('survey.page_not_deleted');
+    }
+
+    if ($action === 'save_options' || $action === 'delete_option') {
+        $optionsQuestion = ($qid = $idField('question_id')) !== null ? Questions::find($qid, $id) : null;
+        if ($optionsQuestion === null || !in_array($optionsQuestion['type'], Questions::CHOICE_TYPES, true)) {
+            $back('survey.invalid_action');
+        }
+        $self = $urlFor($optionsQuestion['page_id'], $optionsQuestion['id']); // back to the options of this question
+        if ($action === 'delete_option') {
+            $optionId = $idField('option_id');
+            if ($optionId !== null && QuestionOptions::delete($optionId, $optionsQuestion['id'])) {
+                $back(null, 'survey.option_deleted');
+            }
+            $back('survey.option_not_deleted'); // it has been chosen in an answer, or it is not an option of this question
+        }
+        if (($_POST['_end'] ?? null) !== '1') { // the form was cut off (see the questions form)
+            $back('survey.form_incomplete');
+        }
+        $positions = is_array($_POST['o_position'] ?? null) ? $_POST['o_position'] : [];
+        $labels = is_array($_POST['o_label'] ?? null) ? $_POST['o_label'] : [];
+        $plan = [];
+        $error = null;
+        foreach ($optionsQuestion['options'] as $option) {
+            $key = (string) $option['id'];
+            $rawLabel = is_string($labels[$key] ?? null) ? (string) $labels[$key] : '';
+            $rawPosition = is_string($positions[$key] ?? null) ? (string) $positions[$key] : (string) $option['position'];
+            try {
+                $label = survey_clean_line($rawLabel, QuestionOptions::LABEL_MAX);
+            } catch (InvalidArgumentException) {
+                $error ??= 'survey.invalid_text';
+                continue;
+            }
+            $pos = $positionOf($rawPosition);
+            if ($pos === null) {
+                $error ??= 'survey.invalid_position';
+            }
+            if ($label === null && $locale === $default) {
+                $error ??= 'survey.label_required';
+            }
+            $plan[] = [$option['id'], $pos ?? 0, $label];
+        }
+        $newLabel = null;
+        if ($locale === $default) { // an option starts in the survey's own language
+            try {
+                $newLabel = survey_clean_line($field('new_label'), QuestionOptions::LABEL_MAX);
+            } catch (InvalidArgumentException) {
+                $error ??= 'survey.invalid_text';
+            }
+        }
+        $newKey = strtolower(trim($field('new_key')));
+        if ($newLabel !== null && $newKey !== '' && preg_match(QuestionOptions::KEY_PATTERN, $newKey) !== 1) {
+            $error ??= 'survey.invalid_option_key';
+        }
+        $newPosition = $field('new_position') === '' ? QuestionOptions::nextPosition($optionsQuestion['id']) : $positionOf($field('new_position'));
+        if ($newLabel !== null && $newPosition === null) {
+            $error ??= 'survey.invalid_position';
+        }
+        if ($error !== null) {
+            $back($error);
+        }
+        db()->beginTransaction();
+        try {
+            foreach ($plan as [$optionId, $pos, $label]) {
+                QuestionOptions::setPosition($optionId, $optionsQuestion['id'], $pos);
+                $label === null ? QuestionOptions::deleteLabel($optionId, $locale) : QuestionOptions::saveLabel($optionId, $locale, $label);
+            }
+            if ($newLabel !== null) {
+                $newOption = QuestionOptions::add($optionsQuestion['id'], $newKey !== '' ? $newKey : QuestionOptions::keyFromLabel($optionsQuestion['id'], $newLabel), (int) $newPosition);
+                if ($newOption === null) {
+                    db()->rollBack();
+                    $back('survey.option_key_taken');
+                }
+                QuestionOptions::saveLabel($newOption, $locale, $newLabel);
             }
             db()->commit();
         } catch (Throwable $e) {
@@ -163,14 +330,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $back(null);
     }
 
-    if ($action === 'delete_question') {
-        $qid = $field('question_id');
-        if (ctype_digit($qid) && strlen($qid) <= 10 && Questions::delete((int) $qid, $id)) {
-            $back(null, 'survey.question_deleted');
-        }
-        $back('survey.question_not_deleted'); // it has answers, or it is not a question of this survey
-    }
-
     $back('survey.invalid_action');
 }
 
@@ -178,9 +337,15 @@ $old = take_flash('survey_old');
 $old = is_array($old) && ($old['id'] ?? null) === $id ? $old : null;
 $translations = Surveys::translations($id);
 $typedTranslation = $old !== null && is_array($old['translation'] ?? null) && ($old['translation']['locale'] ?? null) === $locale ? $old['translation'] : null;
-$typedQuestions = $old !== null && is_array($old['questions'] ?? null) && ($old['questions']['locale'] ?? null) === $locale ? $old['questions'] : null;
+$typedQuestions = $old !== null && is_array($old['questions'] ?? null) && ($old['questions']['locale'] ?? null) === $locale && ($old['questions']['page_id'] ?? null) === $pageId ? $old['questions'] : null;
 $error = take_flash('error');
 $notice = take_flash('notice');
+$surveyPages = SurveyPages::listForSurvey($id);
+$questionInput = $_GET['question'] ?? null;
+$optionsQuestion = is_string($questionInput) && ctype_digit($questionInput) && strlen($questionInput) <= 10 ? Questions::find((int) $questionInput, $id) : null;
+if ($optionsQuestion !== null && !in_array($optionsQuestion['type'], Questions::CHOICE_TYPES, true)) {
+    $optionsQuestion = null;
+}
 render('admin/survey-edit', [
     'pageTitle' => tr('survey.edit_title'),
     'noIndex' => true,
@@ -190,7 +355,11 @@ render('admin/survey-edit', [
     'translations' => $translations,
     'title' => (string) ($typedTranslation['title'] ?? $translations[$locale]['title'] ?? ''),
     'translationDescription' => (string) ($typedTranslation['description'] ?? $translations[$locale]['description'] ?? ''),
-    'questions' => Questions::listForSurvey($id),
+    'surveyPages' => $surveyPages,
+    'currentPageId' => $pageId,
+    'firstPageId' => $firstPageId,
+    'questions' => Questions::listForSurvey($id, $pageId),
+    'optionsQuestion' => $optionsQuestion,
     'typed' => $typedQuestions,
     'selfBase' => url('admin/survey-edit') . '?id=' . $id,
     'error' => is_string($error) ? $error : null,

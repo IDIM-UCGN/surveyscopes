@@ -4,12 +4,20 @@ declare(strict_types=1);
 
 /**
  * @var array $survey @var string $locale @var array $translations @var string $title @var string $translationDescription
- * @var list<array> $questions @var ?array $typed (what was typed in the questions form, if it was refused)
+ * @var list<array> $surveyPages @var int $currentPageId @var int $firstPageId
+ * @var list<array> $questions (of the current page) @var ?array $optionsQuestion (a choice question whose options are edited)
+ * @var ?array $typed (what was typed in the questions form, if it was refused)
  * @var string $selfBase @var ?string $error @var ?string $notice
  */
 $default = (string) $survey['default_locale'];
-$self = $selfBase . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '');
-$localeUrl = static fn (string $code): string => $selfBase . ($code !== $default ? '&locale=' . rawurlencode($code) : '');
+$pageUrl = static fn (int $forPage, string $code): string => $selfBase . ($forPage !== $firstPageId ? '&page=' . $forPage : '') . ($code !== $default ? '&locale=' . rawurlencode($code) : '');
+$self = $pageUrl($currentPageId, $locale);
+$localeUrl = static fn (string $code): string => $pageUrl($currentPageId, $code);
+$pageLabel = static function (array $p) use ($locale, $default, $surveyPages): string {
+    $text = (string) ($p['titles'][$locale] ?? $p['titles'][$default] ?? '');
+    return $text !== '' ? $text : tr('survey.page_untitled', ['{number}' => (string) (array_search($p['id'], array_column($surveyPages, 'id'), true) + 1)]);
+};
+$currentPage = $surveyPages[array_search($currentPageId, array_column($surveyPages, 'id'), true)];
 $link = url('survey/' . (string) $survey['slug'], null, true);
 $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_array($typed) && isset($typed[$kind][(string) $qid]) && is_string($typed[$kind][(string) $qid])
     ? $typed[$kind][(string) $qid] : (string) $fallback;
@@ -116,11 +124,70 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
             </form>
 
-            <form method="post" action="<?= e($self) ?>" class="card card-body" id="questions-form">
+            <div class="card card-body mb-4">
+                <h2 class="h6 fw-semibold mb-3"><?= t('survey.pages') ?></h2>
+                <ul class="nav nav-pills mb-3" aria-label="<?= t('survey.pages') ?>">
+<?php foreach ($surveyPages as $surveyPage): ?>
+                    <li class="nav-item">
+                        <a class="nav-link<?= $surveyPage['id'] === $currentPageId ? ' active' : '' ?>" href="<?= e($pageUrl($surveyPage['id'], $locale)) ?>"<?= $surveyPage['id'] === $currentPageId ? ' aria-current="page"' : '' ?>>
+                            <?= e($pageLabel($surveyPage)) ?> <span class="badge text-bg-secondary"><?= (int) $surveyPage['question_count'] ?></span>
+                        </a>
+                    </li>
+<?php endforeach; ?>
+                </ul>
+                <form method="post" action="<?= e($self) ?>" class="mb-3" id="page-form">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="save_page">
+                    <input type="hidden" name="page_id" value="<?= (int) $currentPageId ?>">
+                    <div class="row g-2">
+                        <div class="col-12 col-md-9">
+                            <label class="form-label" for="page-title"><?= t('survey.page_title') ?></label>
+                            <input class="form-control" type="text" id="page-title" name="page_title" value="<?= e((string) ($currentPage['titles'][$locale] ?? '')) ?>" maxlength="<?= SurveyPages::TITLE_MAX ?>" lang="<?= e($locale) ?>"<?= $locale !== $default && isset($currentPage['titles'][$default]) ? ' placeholder="' . e($currentPage['titles'][$default]) . '"' : '' ?>>
+                        </div>
+                        <div class="col-12 col-md-3">
+                            <label class="form-label" for="page-position"><?= t('survey.position') ?></label>
+                            <input class="form-control" type="number" min="0" max="<?= SurveyPages::POSITION_MAX ?>" id="page-position" name="page_position" value="<?= (int) $currentPage['position'] ?>">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="page-intro"><?= t('survey.page_intro') ?></label>
+                            <textarea class="form-control" id="page-intro" name="page_intro" rows="2" maxlength="<?= SurveyPages::INTRO_MAX ?>" lang="<?= e($locale) ?>"><?= e((string) ($currentPage['intros'][$locale] ?? '')) ?></textarea>
+                            <div class="form-text"><?= t('survey.page_help') ?></div>
+                        </div>
+                    </div>
+                    <div class="mt-2"><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
+                </form>
+<?php if (count($surveyPages) > 1 && $currentPage['question_count'] === 0): ?>
+                <form method="post" action="<?= e($self) ?>" class="mb-3">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="delete_page">
+                    <input type="hidden" name="page_id" value="<?= (int) $currentPageId ?>">
+                    <button class="btn btn-sm btn-outline-danger" type="submit"><?= t('survey.delete_page') ?></button>
+                </form>
+<?php endif; ?>
+                <form method="post" action="<?= e($self) ?>" id="add-page-form">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="add_page">
+                    <h3 class="h6 mt-2"><?= t('survey.add_page') ?></h3>
+                    <div class="row g-2 align-items-end">
+                        <div class="col-12 col-md-7">
+                            <label class="form-label" for="new-page-title"><?= t('survey.page_title') ?></label>
+                            <input class="form-control" type="text" id="new-page-title" name="new_page_title" maxlength="<?= SurveyPages::TITLE_MAX ?>" lang="<?= e($locale) ?>">
+                        </div>
+                        <div class="col-6 col-md-2">
+                            <label class="form-label" for="new-page-position"><?= t('survey.position') ?></label>
+                            <input class="form-control" type="number" min="0" max="<?= SurveyPages::POSITION_MAX ?>" id="new-page-position" name="new_page_position" placeholder="<?= t('survey.position_last') ?>">
+                        </div>
+                        <div class="col-6 col-md-3"><button class="btn btn-outline-primary" type="submit"><?= t('survey.add_page') ?></button></div>
+                    </div>
+                </form>
+            </div>
+
+            <form method="post" action="<?= e($self) ?>" class="card card-body mb-4" id="questions-form">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="save_questions">
-                <h2 class="h6 fw-semibold mb-3"><?= t('survey.questions') ?></h2>
-<?php if ($locale === $default && $questions !== []): ?>
+                <input type="hidden" name="page_id" value="<?= (int) $currentPageId ?>">
+                <h2 class="h6 fw-semibold mb-3"><?= t('survey.questions') ?> · <?= e($pageLabel($currentPage)) ?></h2>
+<?php if ($locale === $default): ?>
                 <?= required_legend() ?>
 <?php endif; ?>
 <?php if ($questions === []): ?>
@@ -132,6 +199,7 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                             <tr>
                                 <th scope="col"><?= t('survey.position') ?></th>
                                 <th scope="col"><?= t('survey.prompt') ?><?= $locale === $default ? required_mark() : '' ?></th>
+                                <th scope="col"><?= t('survey.type') ?></th>
                                 <th scope="col"><?= t('survey.required') ?></th>
                                 <th scope="col"><span class="visually-hidden"><?= t('survey.delete_question') ?></span></th>
                             </tr>
@@ -145,7 +213,11 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
 <?php if ($q['answer_count'] > 0): ?>
                                     <div class="form-text"><?= t('survey.question_answered', ['{count}' => (string) $q['answer_count']]) ?></div>
 <?php endif; ?>
+<?php if (in_array($q['type'], Questions::CHOICE_TYPES, true)): ?>
+                                    <div class="form-text"><a href="<?= e($selfBase . ($currentPageId !== $firstPageId ? '&page=' . $currentPageId : '') . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '') . '&question=' . $qid . '#options') ?>"><?= t('survey.options_link', ['{count}' => (string) count($q['options'])]) ?></a></div>
+<?php endif; ?>
                                 </td>
+                                <td><?= t('survey.type_' . $q['type']) ?></td>
                                 <td><input class="form-check-input" type="checkbox" name="q_required[<?= $qid ?>]" value="1"<?= (is_array($typed) ? isset($typed['required'][(string) $qid]) && $typed['required'][(string) $qid] === true : $q['required']) ? ' checked' : '' ?> aria-label="<?= t('survey.required') ?>"></td>
                                 <td class="text-end">
 <?php if ($q['answer_count'] === 0): ?>
@@ -161,15 +233,23 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
 <?php if ($locale === $default): ?>
                 <h3 class="h6 mt-2"><?= t('survey.new_question') ?></h3>
                 <div class="row g-2 align-items-end mb-3">
-                    <div class="col-12 col-md-7">
+                    <div class="col-12 col-md-5">
                         <label class="form-label" for="new-prompt"><?= t('survey.prompt') ?></label>
                         <input class="form-control" type="text" id="new-prompt" name="new_prompt" value="<?= e(is_array($typed) && is_string($typed['new_prompt'] ?? null) ? $typed['new_prompt'] : '') ?>" maxlength="<?= Questions::PROMPT_MAX ?>" lang="<?= e($locale) ?>">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="new-type"><?= t('survey.type') ?></label>
+                        <select class="form-select" id="new-type" name="new_type">
+<?php foreach (Questions::TYPES as $type): ?>
+                            <option value="<?= e($type) ?>"<?= is_array($typed) && ($typed['new_type'] ?? 'text') === $type ? ' selected' : '' ?>><?= t('survey.type_' . $type) ?></option>
+<?php endforeach; ?>
+                        </select>
                     </div>
                     <div class="col-6 col-md-2">
                         <label class="form-label" for="new-position"><?= t('survey.position') ?></label>
                         <input class="form-control" type="number" min="0" max="<?= Questions::POSITION_MAX ?>" id="new-position" name="new_position" value="<?= e(is_array($typed) && is_string($typed['new_position'] ?? null) ? $typed['new_position'] : '') ?>" placeholder="<?= t('survey.position_last') ?>">
                     </div>
-                    <div class="col-6 col-md-3">
+                    <div class="col-12 col-md-2">
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="new-required" name="new_required" value="1"<?= is_array($typed) && ($typed['new_required'] ?? false) === true ? ' checked' : '' ?>>
                             <label class="form-check-label" for="new-required"><?= t('survey.required') ?></label>
@@ -179,11 +259,84 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
 <?php else: ?>
                 <p class="form-text"><?= t('survey.new_question_default_only', ['{language}' => locale_name($default)]) ?></p>
 <?php endif; ?>
-                <p class="form-text"><?= t('survey.question_type_text') ?></p>
                 <?php /* Last field of the form: if PHP cut the request off (max_input_vars), this is what is missing. */ ?>
                 <input type="hidden" name="_end" value="1">
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
             </form>
+<?php if ($optionsQuestion !== null): $optionsUrl = $selfBase . ($currentPageId !== $firstPageId ? '&page=' . $currentPageId : '') . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '') . '&question=' . (int) $optionsQuestion['id']; ?>
+            <form method="post" action="<?= e($optionsUrl) ?>" class="card card-body mb-4" id="options">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="save_options">
+                <input type="hidden" name="question_id" value="<?= (int) $optionsQuestion['id'] ?>">
+                <h2 class="h6 fw-semibold mb-1"><?= t('survey.options') ?></h2>
+                <p class="form-text"><?= e((string) ($optionsQuestion['prompts'][$locale] ?? $optionsQuestion['prompts'][$default] ?? '')) ?> · <?= t('survey.type_' . $optionsQuestion['type']) ?></p>
+<?php if ($optionsQuestion['options'] === []): ?>
+                <p class="text-body-secondary"><?= t('survey.options_none') ?></p>
+<?php else: ?>
+                <div class="table-responsive">
+                    <table class="table align-middle">
+                        <thead>
+                            <tr>
+                                <th scope="col"><?= t('survey.position') ?></th>
+                                <th scope="col"><?= t('survey.option_label') ?></th>
+                                <th scope="col"><?= t('survey.option_key') ?></th>
+                                <th scope="col"><span class="visually-hidden"><?= t('survey.delete_question') ?></span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+<?php foreach ($optionsQuestion['options'] as $option): $oid = (int) $option['id']; ?>
+                            <tr>
+                                <td><input class="form-control" type="number" min="0" max="<?= QuestionOptions::POSITION_MAX ?>" name="o_position[<?= $oid ?>]" value="<?= (int) $option['position'] ?>" aria-label="<?= t('survey.position') ?>"></td>
+                                <td>
+                                    <input class="form-control" type="text" name="o_label[<?= $oid ?>]" value="<?= e((string) ($option['labels'][$locale] ?? '')) ?>" maxlength="<?= QuestionOptions::LABEL_MAX ?>" lang="<?= e($locale) ?>" aria-label="<?= t('survey.option_label') ?>"<?= isset($option['labels'][$default]) && $locale !== $default ? ' placeholder="' . e($option['labels'][$default]) . '"' : '' ?>>
+<?php if ($option['answer_count'] > 0): ?>
+                                    <div class="form-text"><?= t('survey.question_answered', ['{count}' => (string) $option['answer_count']]) ?></div>
+<?php endif; ?>
+                                </td>
+                                <td><code><?= e($option['key']) ?></code></td>
+                                <td class="text-end">
+<?php if ($option['answer_count'] === 0): ?>
+                                    <button class="btn btn-sm btn-outline-danger" type="submit" form="delete-option-<?= $oid ?>"><?= t('survey.delete_question') ?></button>
+<?php endif; ?>
+                                </td>
+                            </tr>
+<?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+<?php endif; ?>
+<?php if ($locale === $default): ?>
+                <h3 class="h6 mt-2"><?= t('survey.new_option') ?></h3>
+                <div class="row g-2 align-items-end mb-3">
+                    <div class="col-12 col-md-5">
+                        <label class="form-label" for="new-label"><?= t('survey.option_label') ?></label>
+                        <input class="form-control" type="text" id="new-label" name="new_label" maxlength="<?= QuestionOptions::LABEL_MAX ?>" lang="<?= e($locale) ?>">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="new-key"><?= t('survey.option_key') ?></label>
+                        <input class="form-control" type="text" id="new-key" name="new_key" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]*" autocomplete="off">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label" for="new-option-position"><?= t('survey.position') ?></label>
+                        <input class="form-control" type="number" min="0" max="<?= QuestionOptions::POSITION_MAX ?>" id="new-option-position" name="new_position" placeholder="<?= t('survey.position_last') ?>">
+                    </div>
+                </div>
+                <p class="form-text"><?= t('survey.option_key_help') ?></p>
+<?php else: ?>
+                <p class="form-text"><?= t('survey.new_question_default_only', ['{language}' => locale_name($default)]) ?></p>
+<?php endif; ?>
+                <input type="hidden" name="_end" value="1">
+                <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
+            </form>
+<?php foreach ($optionsQuestion['options'] as $option): if ($option['answer_count'] === 0): ?>
+            <form method="post" action="<?= e($optionsUrl) ?>" id="delete-option-<?= (int) $option['id'] ?>">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="delete_option">
+                <input type="hidden" name="question_id" value="<?= (int) $optionsQuestion['id'] ?>">
+                <input type="hidden" name="option_id" value="<?= (int) $option['id'] ?>">
+            </form>
+<?php endif; endforeach; ?>
+<?php endif; ?>
 <?php foreach ($questions as $q): if ($q['answer_count'] === 0): ?>
             <form method="post" action="<?= e($self) ?>" id="delete-question-<?= (int) $q['id'] ?>">
                 <?= csrf_field() ?>

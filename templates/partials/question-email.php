@@ -1,0 +1,2 @@
+<?php /* One e-mail address. Variables: see question.php. */ ?>
+                    <input class="form-control<?= $qfError !== null ? ' is-invalid' : '' ?>" type="email" id="<?= $qfId ?>" name="q[<?= (int) $q['id'] ?>]" value="<?= e((string) $qfValue) ?>" maxlength="<?= SS_EMAIL_ANSWER_MAX ?>" autocomplete="off"<?= $q['required'] ? ' required' : '' ?><?= $qfError !== null ? ' aria-describedby="' . $qfId . '-error"' : '' ?>>
