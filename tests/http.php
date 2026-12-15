@@ -2515,6 +2515,196 @@ test('HTTP: a survey with many questions is edited page by page, and the forms s
     Surveys::deleteWithoutResponses($id);
 });
 
+test('HTTP: answered questions are locked in the admin (prompt, required, option labels), also against a direct POST; the rest stays editable', function (): void {
+    [$jar] = http_admin_session('sv-lock@example.org');
+    $survey = http_survey_create($jar, 'Locking', 'anonymous', false);
+    $id = (int) $survey['id'];
+    $p1 = SurveyPages::firstId($id);
+    $path = '/en/admin/survey-edit?id=' . $id;
+    $said = static fn (array $r, string $text): bool => $r['status'] === 303 && $r['alert'] === $text;
+    $lockedQuestion = 'This question already has answers: its wording and required setting can no longer be changed. Nothing was saved.';
+    $lockedOptions = 'This question already has answers: the option labels can no longer be changed. Nothing was saved.';
+
+    ok(http_survey_ok(http_page_question($jar, $id, $p1, 'Free question', 'text', true)), 'an unanswered question');
+    ok($said(http_page_question($jar, $id, $p1, 'Answered question', 'single_choice', true), 'Saved. Add the options of the new question below.'), 'a question that will be answered');
+    ok(http_survey_ok(http_page_question($jar, $id, $p1, 'Answered text', 'text', false)), 'another one');
+    [$free, $answered, $answeredText] = array_column(Questions::listForSurvey($id, $p1), 'id');
+    http_option_add($jar, $id, $answered, 'Yes', 'yes');
+    http_option_add($jar, $id, $answered, 'No', 'no');
+    [$oYes, $oNo] = array_column(QuestionOptions::listForQuestion($answered), 'id');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'survey opened');
+
+    // before any answer: prompt, required and labels are editable (and the page shows normal fields)
+    $html = http_request('GET', $path, [], $jar)['body'];
+    ok(!str_contains($html, 'readonly'), 'no answers: no read-only field on the page');
+    $questionsForm = fn (array $override = []): array => ['action' => 'save_questions', 'page_id' => (string) $p1, '_end' => '1', 'new_prompt' => '', 'new_position' => '',
+        'q_position' => [$free => '1', $answered => '2', $answeredText => '3'],
+        'q_prompt' => [$free => 'Free question', $answered => 'Answered question', $answeredText => 'Answered text'],
+        'q_required' => [$free => '1', $answered => '1']] + [] ;
+    $merge = static fn (array $base, array $override): array => array_replace_recursive($base, $override);
+    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Answered question, reworded']]));
+    ok(http_survey_ok($r), 'an unanswered survey: the prompt can be reworded');
+    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Answered question']]));
+    ok(http_survey_ok($r), 'and back');
+    $optionsForm = fn (array $override = []): array => array_replace_recursive(['action' => 'save_options', 'question_id' => (string) $answered, '_end' => '1', 'new_label' => '', 'new_key' => '', 'new_position' => '',
+        'o_position' => [$oYes => '1', $oNo => '2'], 'o_label' => [$oYes => 'Yes', $oNo => 'No']], $override);
+    ok(http_survey_ok(http_survey_post($jar, $id, $optionsForm(['o_label' => [$oNo => 'Nope']]))), 'a label can be changed before there are answers');
+    ok(http_survey_ok(http_survey_post($jar, $id, $optionsForm())), 'and changed back');
+
+    // an answer arrives
+    $rid = Responses::submit($id, null, null, 'en', [$answered => 'yes', $answeredText => 'text']);
+    ok($rid !== null, 'a response with answers to two of the questions');
+    $state = fn (): string => json_encode([Questions::listForSurvey($id), SurveyPages::listForSurvey($id)]);
+    $before = $state();
+
+    // the page now shows the lock
+    $html = http_request('GET', $path, [], $jar)['body'];
+    $form = http_form_slice($html, 'id="questions-form"');
+    ok(preg_match('/name="q_prompt\[' . $answered . '\]"[^>]*\breadonly\b/', $form) === 1, 'the prompt of the answered question is read-only');
+    ok(preg_match('/name="q_prompt\[' . $free . '\]"[^>]*\breadonly\b/', $form) !== 1, 'the other one is not');
+    ok(preg_match('/<input[^>]*type="checkbox"[^>]*\bdisabled\b/', $form) === 1 && str_contains($form, 'name="q_required[' . $answered . ']" value="1"'), 'required: a disabled box and a hidden field with the stored value');
+    ok(str_contains($form, 'wording and required setting are locked'), 'and the reason is explained');
+    ok(str_contains($form, 'name="q_position[' . $answered . ']"') && !preg_match('/name="q_position\[' . $answered . '\]"[^>]*readonly/', $form), 'the position stays editable');
+    $optionsHtml = http_form_slice(http_request('GET', $path . '&question=' . $answered, [], $jar)['body'], 'id="options"');
+    ok(preg_match('/name="o_label\[' . $oYes . '\]"[^>]*\breadonly\b/', $optionsHtml) === 1 && preg_match('/name="o_label\[' . $oNo . '\]"[^>]*\breadonly\b/', $optionsHtml) === 1, 'all option labels are read-only (also the one nobody chose)');
+    ok(str_contains($optionsHtml, 'existing option labels are locked') && !preg_match('/name="o_position\[' . $oYes . '\]"[^>]*readonly/', $optionsHtml) && str_contains($optionsHtml, 'name="new_label"'), 'with a note; position and "new option" stay active');
+
+    // the unchanged form, exactly as the browser posts it, is accepted
+    $fields = http_form_fields($form);
+    $fields['q_prompt[' . $free . ']'] = 'Free question';
+    $fields['q_prompt[' . $answered . ']'] = 'Answered question';
+    $fields['q_prompt[' . $answeredText . ']'] = 'Answered text';
+    $r = http_survey_post($jar, $id, $fields + ['q_required' => [$free => '1']]);
+    ok(http_survey_ok($r), 'the form as rendered (read-only values, hidden required) can be saved');
+    same($before, $state(), 'and changes nothing');
+
+    // blocked: every kind of change, direct POST, nothing saved (same refusal as deleting an answered question)
+    $blocked = [
+        'prompt' => ['q_prompt' => [$answered => 'Answered question?']],
+        'prompt of a text question' => ['q_prompt' => [$answeredText => 'Changed']],
+        'emptied prompt' => ['q_prompt' => [$answered => '']],
+        'required switched off' => ['q_required' => [$answered => '']],
+    ];
+    foreach ($blocked as $what => $override) {
+        $form = $questionsForm();
+        if ($what === 'required switched off') {
+            unset($form['q_required'][$answered]);
+        } else {
+            $form = array_replace_recursive($form, $override);
+        }
+        $r = http_survey_post($jar, $id, $form);
+        // an emptied default-language prompt is refused by the form validation before the lock is reached
+        ok($what === 'emptied prompt' ? !http_survey_ok($r) : $said($r, $lockedQuestion), 'blocked: ' . $what . ' (' . (string) $r['alert'] . ')');
+        same($before, $state(), 'and nothing changed: ' . $what);
+    }
+    $form = $questionsForm();
+    $form['q_required'][$answeredText] = '1'; // required switched ON for an answered question
+    ok($said(http_survey_post($jar, $id, $form), $lockedQuestion), 'blocked: required switched on');
+    // one locked change in a form with allowed changes: the whole save is refused
+    $form = $merge($questionsForm(), ['q_position' => [$free => '7'], 'q_prompt' => [$free => 'Free reworded', $answered => 'Sneaky']]);
+    ok($said(http_survey_post($jar, $id, $form), $lockedQuestion), 'blocked: a locked change next to allowed ones');
+    same($before, $state(), 'nothing of it was saved, not even the allowed part');
+    $de = http_request('POST', '/de/admin/survey-edit?id=' . $id . '&locale=de', ['_csrf' => http_csrf(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']), 'action' => 'save_questions', 'page_id' => (string) $p1, '_end' => '1', 'new_prompt' => '', 'new_position' => '', 'q_position' => [$answered => '2'], 'q_required' => [$free => '1', $answered => '1'], 'q_prompt' => [$answered => 'Neue Frage', $free => '', $answeredText => '']], $jar);
+    same(303, $de['status'], 'a German prompt for an answered question: redirected');
+    $deAlert = http_alert(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']);
+    same('Diese Frage hat bereits Antworten: Wortlaut und Pflichtangabe können nicht mehr geändert werden. Es wurde nichts gespeichert.', $deAlert, 'the refusal is in German on the German page');
+    same($before, $state(), 'and no language was added');
+
+    // options: labels refused, key and position handling stays
+    foreach ([['o_label' => [$oNo => 'Nope']], ['o_label' => [$oYes => 'Yes!']], ['o_label' => [$oNo => '']]] as $i => $override) {
+        $r = http_survey_post($jar, $id, $optionsForm($override));
+        // an emptied default-language label is refused by the form validation first
+        ok($i === 2 ? !http_survey_ok($r) : $said($r, $lockedOptions), 'blocked: option label change #' . $i . ' (' . (string) $r['alert'] . ')');
+    }
+    same($before, $state(), 'no label changed');
+    same(false, array_key_exists('de', QuestionOptions::listForQuestion($answered)[0]['labels']), 'and none was added');
+
+    // allowed: position of a question and of an option, a new option, the page title and intro
+    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_position' => [$answered => '9']]));
+    ok(http_survey_ok($r), 'position of an answered question: saved');
+    same(9, Questions::find($answered, $id)['position'], 'and changed');
+    $r = http_survey_post($jar, $id, $optionsForm(['o_position' => [$oYes => '5']]));
+    ok(http_survey_ok($r), 'position of an option of an answered question: saved');
+    same(5, QuestionOptions::listForQuestion($answered)[1]['position'], 'and changed');
+    $r = http_survey_post($jar, $id, $optionsForm(['new_label' => 'Maybe', 'new_key' => 'maybe']));
+    ok(http_survey_ok($r), 'a new option on an answered question: saved');
+    same(['yes', 'no', 'maybe'], array_column(QuestionOptions::listForQuestion($answered), 'key'), 'it is there');
+    same(['en' => 'Maybe'], array_column(QuestionOptions::listForQuestion($answered), 'labels', 'key')['maybe'], 'with its label');
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p1, 'page_position' => '1', 'page_title' => 'Renamed page', 'page_intro' => 'New intro']);
+    ok(http_survey_ok($r), 'page title and intro are still editable');
+    same('Renamed page', SurveyPages::find($p1, $id)['titles']['en'], 'and changed');
+    $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $answered]);
+    ok($said($r, 'This question already has answers (or does not exist) and cannot be deleted.'), 'for comparison: deleting an answered question is refused the same way (303 + message)');
+    same('Answered question', Questions::find($answered, $id)['prompts']['en'], 'the wording is as it was');
+    same([true, true], [Questions::find($answered, $id)['required'], Questions::find($free, $id)['required']], 'the required flags too');
+
+    // the unanswered question next to it is fully editable
+    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$free => 'Free, reworded']]));
+    ok(http_survey_ok($r), 'an unanswered question: prompt');
+    $form = $merge($questionsForm(), ['q_prompt' => [$free => 'Free, reworded']]);
+    unset($form['q_required'][$free]);
+    ok(http_survey_ok(http_survey_post($jar, $id, $form)), 'an unanswered question: required off');
+    same([false, 'Free, reworded'], [Questions::find($free, $id)['required'], Questions::find($free, $id)['prompts']['en']], 'both changed');
+    db()->exec('DELETE FROM responses');
+    ok(http_survey_ok(http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Now editable']]))), 'once the answers are gone the question can be edited again');
+});
+
+test('HTTP: the public survey falls back per text to the survey language: an option added after answers has only the default-language label', function (): void {
+    [$jar] = http_admin_session('sv-fallback@example.org');
+    $survey = http_survey_create($jar, 'Fallback', 'anonymous', false);
+    $id = (int) $survey['id'];
+    $q = Questions::create($id, 1, false, 'single_choice');
+    Questions::savePrompt($q, 'en', 'Pick one');
+    Questions::savePrompt($q, 'de', 'Wähle eins');
+    $old = QuestionOptions::add($q, 'old', 1);
+    QuestionOptions::saveLabel($old, 'en', 'Old option');
+    QuestionOptions::saveLabel($old, 'de', 'Alte Option');
+    Surveys::saveTranslation($id, 'de', 'Rückfall', null);
+    Surveys::setStatus($id, 'open');
+    ok(Responses::submit($id, null, null, 'en', [$q => 'old']) !== null, 'an answer exists, so the labels are locked');
+    $new = QuestionOptions::add($q, 'late', 2);
+    QuestionOptions::saveLabel($new, 'en', 'Late option');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($new, 'de', 'Späte Option'), 'and it cannot get a German label any more');
+    $de = http_request('GET', '/de/survey/' . $survey['slug'], [])['body'];
+    ok(str_contains($de, 'Wähle eins') && str_contains($de, '>Alte Option</label>'), 'German page: translated texts are shown in German');
+    ok(str_contains($de, '>Late option</label>'), 'German page: the option without a German label shows the English one, not a blank');
+    ok(!str_contains($de, '></label>') && !str_contains($de, '>late</label>'), 'no empty label, no raw key');
+    $partial = 'Einige Texte auf dieser Seite gibt es nicht in Ihrer Sprache; sie werden auf English angezeigt.';
+    ok(str_contains($de, $partial), 'German page: a notice says some texts are shown in English');
+    ok(!str_contains($de, 'Diese Umfrage gibt es nicht in Ihrer Sprache'), 'and it is not the whole-survey notice');
+    $en = http_request('GET', '/en/survey/' . $survey['slug'], [])['body'];
+    ok(str_contains($en, '>Late option</label>') && str_contains($en, '>Old option</label>'), 'English page: both in English');
+    ok(!str_contains($en, 'Some texts on this page'), 'English page (the survey own language): no notice');
+
+    // an ordinary page, everything translated: no notice
+    $whole = http_survey_create($jar, 'Whole', 'anonymous', false);
+    $wid = (int) $whole['id'];
+    $wq = Questions::create($wid, 1, false, 'single_choice');
+    Questions::savePrompt($wq, 'en', 'Pick');
+    Questions::savePrompt($wq, 'de', 'Waehle');
+    $wo = QuestionOptions::add($wq, 'x', 1);
+    QuestionOptions::saveLabel($wo, 'en', 'Ex');
+    QuestionOptions::saveLabel($wo, 'de', 'Ix');
+    SurveyPages::saveTranslation(SurveyPages::firstId($wid), 'en', 'Part', null);
+    SurveyPages::saveTranslation(SurveyPages::firstId($wid), 'de', 'Teil', null);
+    Surveys::saveTranslation($wid, 'de', 'Ganz', null);
+    Surveys::setStatus($wid, 'open');
+    $wde = http_request('GET', '/de/survey/' . $whole['slug'], [])['body'];
+    ok(str_contains($wde, '>Ix</label>') && !str_contains($wde, 'nicht in Ihrer Sprache'), 'German page, all texts in German: no notice at all');
+    // a survey with no German translation: only the whole-survey notice, not both
+    $none = http_survey_create($jar, 'None', 'anonymous', false);
+    $nq = Questions::create((int) $none['id'], 1, false, 'text');
+    Questions::savePrompt($nq, 'en', 'Only English');
+    Surveys::setStatus((int) $none['id'], 'open');
+    $nde = http_request('GET', '/de/survey/' . $none['slug'], [])['body'];
+    ok(str_contains($nde, 'Diese Umfrage gibt es nicht in Ihrer Sprache') && !str_contains($nde, 'Einige Texte auf dieser Seite'), 'no German translation at all: the whole-survey notice only');
+    Surveys::deleteWithoutResponses($wid);
+    Surveys::deleteWithoutResponses((int) $none['id']);
+    Surveys::deleteWithoutResponses($id);
+    db()->exec('DELETE FROM responses');
+    Surveys::deleteWithoutResponses($id);
+});
+
 if (is_resource($GLOBALS['ss_http']['process'])) {
     proc_terminate($GLOBALS['ss_http']['process']);
     $GLOBALS['ss_http']['process'] = null;

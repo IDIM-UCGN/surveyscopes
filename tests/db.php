@@ -1988,3 +1988,108 @@ test('Responses::submit: single and multiple choices are stored as keys, mirrore
     db()->exec('DELETE FROM responses');
     Surveys::deleteWithoutResponses($sid);
 });
+
+test('answered questions are locked: prompt, required flag and option labels (all languages); position, new options and page texts stay free', function (): void {
+    [$sid] = survey_test_open('anonymous', false, 0);
+    $page = SurveyPages::firstId($sid);
+    $free = Questions::create($sid, 1, false, 'single_choice');   // never answered
+    $locked = Questions::create($sid, 2, true, 'single_choice');   // gets an answer below
+    $text = Questions::create($sid, 3, false, 'text');             // answered, a text question
+    $setup = static function (int $q): array {
+        $ids = [QuestionOptions::add($q, 'a', 1), QuestionOptions::add($q, 'b', 2)];
+        Questions::savePrompt($q, 'en', 'Prompt');
+        QuestionOptions::saveLabel($ids[0], 'en', 'Alpha');
+        QuestionOptions::saveLabel($ids[1], 'en', 'Beta');
+        return $ids;
+    };
+    $oFree = $setup($free);
+    $oLocked = $setup($locked);
+    Questions::savePrompt($text, 'en', 'Free text');
+    Surveys::setStatus($sid, 'open');
+    same(false, Questions::hasAnswers($locked), 'no answer yet');
+
+    // unanswered: everything is editable
+    Questions::savePrompt($free, 'en', 'Changed');
+    Questions::savePrompt($free, 'de', 'Neu');
+    Questions::deletePrompt($free, 'de');
+    same(true, Questions::update($free, $sid, 5, true), 'required can change');
+    QuestionOptions::saveLabel($oFree[0], 'en', 'Alpha 2');
+    QuestionOptions::saveLabel($oFree[0], 'de', 'Alpha de');
+    QuestionOptions::deleteLabel($oFree[0], 'de');
+    same(['en' => 'Alpha 2'], QuestionOptions::listForQuestion($free)[0]['labels'], 'unanswered: labels edit freely');
+    same(['en' => 'Changed'], Questions::find($free, $sid)['prompts'], 'and so do prompts');
+
+    $r = Responses::submit($sid, null, null, 'en', [$locked => 'a', $text => 'hi']);
+    ok($r !== null, 'a response is recorded');
+    same(true, Questions::hasAnswers($locked), 'now the question has answers');
+    same(false, Questions::hasAnswers($free), 'the other one still has none');
+    $snapshot = fn (): array => [Questions::find($locked, $sid), QuestionOptions::listForQuestion($locked), Questions::find($text, $sid)];
+    $before = $snapshot();
+
+    // answered: every change is refused and nothing changes
+    throws(AnswersLockedException::class, fn () => Questions::savePrompt($locked, 'en', 'Different'), 'prompt change refused');
+    throws(AnswersLockedException::class, fn () => Questions::savePrompt($locked, 'de', 'Neu'), 'a prompt in a new language refused too (lock everything)');
+    throws(AnswersLockedException::class, fn () => Questions::deletePrompt($locked, 'en'), 'deleting the prompt refused');
+    throws(AnswersLockedException::class, fn () => Questions::update($locked, $sid, 2, false), 'changing required refused');
+    throws(AnswersLockedException::class, fn () => Questions::savePrompt($text, 'en', 'Other'), 'a text question is locked as well');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($oLocked[1], 'en', 'Beta 2'), 'label change refused (an option nobody chose, too: all labels lock)');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($oLocked[0], 'en', 'Alpha 2'), 'label change of the chosen option refused');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($oLocked[0], 'de', 'Alpha de'), 'a label in a new language refused');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::deleteLabel($oLocked[1], 'en'), 'deleting a label refused');
+    same($before, $snapshot(), 'nothing changed');
+    same(false, db()->inTransaction(), 'no transaction is left open');
+
+    // writing what is stored is not a change; required stays as it is
+    Questions::savePrompt($locked, 'en', 'Prompt');
+    Questions::deletePrompt($locked, 'de');
+    QuestionOptions::saveLabel($oLocked[0], 'en', 'Alpha');
+    QuestionOptions::deleteLabel($oLocked[0], 'de');
+    same(true, Questions::update($locked, $sid, 2, true), 'the same required flag is accepted');
+    same($before, $snapshot(), 'idempotent writes change nothing');
+
+    // what stays free
+    same(true, Questions::update($locked, $sid, 9, true), 'the position of an answered question can change');
+    same(9, Questions::find($locked, $sid)['position'], 'and it did');
+    same(true, QuestionOptions::setPosition($oLocked[0], $locked, 7), 'so can the position of an option');
+    $new = QuestionOptions::add($locked, 'c', 3);
+    ok($new !== null, 'a new option can be added to an answered question');
+    QuestionOptions::saveLabel($new, 'en', 'Gamma');
+    same('Gamma', array_column(QuestionOptions::listForQuestion($locked), 'labels', 'id')[$new]['en'] ?? null, 'and gets its first label');
+    throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($new, 'en', 'Gamma 2'), 'afterwards its label is locked like the others');
+    SurveyPages::saveTranslation($page, 'en', 'Page title', 'Intro');
+    SurveyPages::saveTranslation($page, 'en', 'Page title 2', null);
+    same('Page title 2', SurveyPages::listForSurvey($sid)[0]['titles']['en'], 'page title and intro stay editable');
+    same(false, db()->inTransaction(), 'still no open transaction');
+
+    // inside the caller's transaction the guard uses it (no commit of its own, rollback undoes the write)
+    db()->beginTransaction();
+    Questions::savePrompt($free, 'en', 'In a transaction');
+    db()->rollBack();
+    same('Changed', Questions::find($free, $sid)['prompts']['en'], 'a rolled-back edit leaves no trace');
+
+    db()->exec('DELETE FROM responses');
+    Questions::savePrompt($locked, 'en', 'Different');
+    same('Different', Questions::find($locked, $sid)['prompts']['en'], 'without answers the question is editable again');
+    Surveys::deleteWithoutResponses($sid);
+});
+
+test('the lock guard holds the survey row, as Responses::submit does (no answer can slip in between check and write)', function (): void {
+    [$sid, [$q]] = survey_test_open('anonymous', false, 1);
+    db()->beginTransaction();
+    Questions::savePrompt($q, 'en', 'Edited inside a transaction'); // takes the survey row lock and keeps it until the commit
+    $run = function () use ($sid): array {
+        $proc = proc_open([PHP_BINARY, __DIR__ . '/lock-child.php', (string) $sid], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        ok(is_resource($proc), 'child process started');
+        fclose($pipes[0]);
+        $line = (string) stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        proc_close($proc);
+        $res = json_decode(trim($line), true);
+        ok(is_array($res), 'the child answered: ' . trim($line));
+        return is_array($res) ? $res : [];
+    };
+    same(true, $run()['locked_out'] ?? null, 'a second connection cannot lock the survey while a guarded edit is open');
+    db()->commit();
+    same(false, $run()['locked_out'] ?? null, 'after the commit it can');
+    Surveys::deleteWithoutResponses($sid);
+});
