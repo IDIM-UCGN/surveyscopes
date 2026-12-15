@@ -50,6 +50,8 @@ declare(strict_types=1);
                     <textarea class="form-control" id="q-<?= (int) $q['id'] ?>" name="q[<?= (int) $q['id'] ?>]" rows="3" maxlength="<?= SS_ANSWER_MAX ?>"<?= $q['required'] ? ' required' : '' ?>><?= e((string) ($values[$q['id']] ?? '')) ?></textarea>
                 </div>
 <?php endforeach; ?>
+                <?php /* Last field of the form: if the server cut the request off (max_input_vars), this is what is missing. */ ?>
+                <input type="hidden" name="_end" value="1">
                 <button class="btn btn-primary" type="submit"><?= t('survey.submit') ?></button>
             </form>
 <?php endif; ?>

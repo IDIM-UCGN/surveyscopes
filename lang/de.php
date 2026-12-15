@@ -315,6 +315,8 @@ return [
     'survey.question_deleted' => 'Die Frage wurde gelöscht.',
     'survey.question_not_deleted' => 'Diese Frage hat bereits Antworten (oder existiert nicht) und kann nicht gelöscht werden.',
     'survey.invalid_action' => 'Unbekannte Aktion.',
+    'survey.form_incomplete' => 'Nichts wurde gespeichert: Das Formular ist größer, als der Server in einer Anfrage annimmt (PHP-Einstellung max_input_vars). Bitten Sie Ihren Hosting-Anbieter, den Wert zu erhöhen, oder teilen Sie die Umfrage auf.',
+    'survey.submit_incomplete' => 'Ihre Antworten sind nicht vollständig angekommen, deshalb wurde nichts abgeschickt. Bitte informieren Sie die Verantwortlichen der Umfrage.',
     'survey.settings' => 'Einstellungen',
     'survey.status_help' => 'Nur eine offene Umfrage kann beantwortet werden.',
     'survey.mode_change_help' => 'Bereits gegebene Antworten bleiben so, wie sie erhoben wurden: anonyme Antworten bleiben anonym, mit einem Konto verknüpfte Antworten bleiben verknüpft.',

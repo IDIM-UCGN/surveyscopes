@@ -89,7 +89,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
 
     if ($action === 'save_questions') {
-        $questions = Questions::listForSurvey($id);
+        // The form ends with _end. If it is missing, PHP cut the request off (max_input_vars) and the questions at
+        // the end would be overwritten with empty values: refuse before reading anything.
+        if (($_POST['_end'] ?? null) !== '1') {
+            $back('survey.form_incomplete');
+        }
+        $questions =Questions::listForSurvey($id);
         $positions = is_array($_POST['q_position'] ?? null) ? $_POST['q_position'] : [];
         $required = is_array($_POST['q_required'] ?? null) ? $_POST['q_required'] : [];
         $prompts = is_array($_POST['q_prompt'] ?? null) ? $_POST['q_prompt'] : [];

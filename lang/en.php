@@ -315,6 +315,8 @@ return [
     'survey.question_deleted' => 'The question has been deleted.',
     'survey.question_not_deleted' => 'This question already has answers (or does not exist) and cannot be deleted.',
     'survey.invalid_action' => 'Unknown action.',
+    'survey.form_incomplete' => 'Nothing was saved: the form is larger than the server accepts in one request (PHP setting max_input_vars). Ask your hosting provider to raise it, or split the survey.',
+    'survey.submit_incomplete' => 'Your answers could not be received completely, so nothing was submitted. Please tell the survey owner.',
     'survey.settings' => 'Settings',
     'survey.status_help' => 'Only an open survey can be answered.',
     'survey.mode_change_help' => 'Answers already given keep the way they were collected: anonymous answers stay anonymous, answers linked to an account stay linked.',
