@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * @var string $state 'form', 'thanks', 'already' or 'unavailable'
+ * @var string $state 'form', 'thanks', 'already', 'not_invited' or 'unavailable'
  * @var array $survey @var array{title: string, description: string} $text @var list<array> $questions
  * @var bool $identified @var ?string $fallbackLocale @var ?string $mixedLanguage @var string $action @var array<int, string> $values
  * @var ?string $error @var ?string $formToken (anonymous surveys only)
@@ -17,6 +17,10 @@ declare(strict_types=1);
 <?php if ($state === 'unavailable'): ?>
             <h1 class="display-6 fw-bold mb-3"><?= t('survey.unavailable_title') ?></h1>
             <p class="lead"><?= t('survey.unavailable') ?></p>
+<?php elseif ($state === 'not_invited'): ?>
+            <h1 class="display-6 fw-bold mb-3"><?= t('survey.not_invited_title') ?></h1>
+            <p class="lead"><?= t('survey.not_invited') ?></p>
+            <p><a href="<?= e(url()) ?>"><?= t('survey.back_home') ?></a></p>
 <?php elseif ($state === 'already'): ?>
             <h1 class="display-6 fw-bold mb-3"><?= t('survey.already_title') ?></h1>
             <p class="lead"><?= t('survey.already') ?></p>

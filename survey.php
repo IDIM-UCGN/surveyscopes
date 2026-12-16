@@ -44,6 +44,13 @@ if ($identified) {
         header('Location: ' . url('login') . '?next=' . rawurlencode($self), true, 302);
         exit;
     }
+    // An invited-only survey: only a user whose address belongs to an invited member (checked for
+    // GET and POST alike, before anything is shown or stored).
+    if ($survey['invited_only'] && ($user['member_id'] === null || !SurveyInvitations::isInvited($survey['id'], (int) $user['member_id']))) {
+        header('Cache-Control: no-store');
+        render('survey', array_replace($page, ['pageTitle' => tr('survey.not_invited_title'), 'state' => 'not_invited', 'noIndex' => true, 'noFollow' => true]), 403);
+        exit;
+    }
 }
 
 $translations = Surveys::translations($survey['id']);

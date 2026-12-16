@@ -1577,7 +1577,7 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Bearbeite mich', 'description' => 'Kurz.'], '&locale=de');
     ok(http_survey_ok($r), 'German title saved');
     same('Bearbeite mich', Surveys::translations($id)['de']['title'] ?? null, 'stored');
-    $de = http_request('GET', $path . '&locale=de', [], $jar)['body'];
+    $de = http_request('GET', $path . '&tab=settings&locale=de', [], $jar)['body'];
     ok(str_contains($de, 'Bearbeite mich'), 'the German tab shows it');
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => '', 'description' => ''], '&locale=en');
     ok(!http_survey_ok($r), 'the default language needs a title');
@@ -1692,7 +1692,7 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     ok(str_contains($thanks['body'], 'Thank you') && !str_contains($thanks['body'], '<textarea'), 'thank-you state');
 
     // after the first response the mode and visibility are still editable (the form is not disabled)
-    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
     ok(!str_contains($edit, '<fieldset class="mb-3" disabled') && !preg_match('#<fieldset[^>]*disabled#', $edit), 'the access fieldset is not disabled');
     ok(str_contains($edit, 'Answers already given keep the way they were collected'), 'a note says what happens to the answers already given');
     $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified']);
@@ -2046,7 +2046,7 @@ test('HTTP: the survey edit page shows the survey\'s own description, not the si
     $id = (int) $survey['id'];
     $own = 'This text belongs to the survey itself.';
     ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Description survey', 'description' => $own])), 'description saved');
-    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
     preg_match('#<textarea[^>]*id="survey-description"[^>]*>(.*?)</textarea>#s', $edit, $m);
     same($own, html_entity_decode($m[1] ?? '', ENT_QUOTES), 'the textarea holds the survey description');
     ok(!str_contains($m[1] ?? '', 'SITE-WIDE'), 'and not the site description');
@@ -2076,10 +2076,13 @@ test('HTTP: required fields carry the asterisk and a legend, exactly where the s
     http_survey_question($jar, $id, 'First question', false);
     $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
     // default language: title and the existing prompts are required (plus one legend in each of the two forms)
-    same(2 + 2, $marked($edit), 'survey-edit, default language: title, prompt column, and the two legends');
+    $editSettings = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
+    // the questions tab has the prompt column and its legend, the settings tab the title and its legend
+    same([2, 2], [$marked($edit), $marked($editSettings)], 'survey-edit, default language: prompt column + legend, title + legend');
     ok(str_contains($edit, 'aria-required="true"'), 'the prompt inputs say so to screen readers');
     $de = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body'];
-    same(0, $marked($de), 'another language: nothing is required, so no mark and no legend');
+    $deSettings = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings&locale=de', [], $jar)['body'];
+    same([0, 0], [$marked($de), $marked($deSettings)], 'another language: nothing is required, so no mark and no legend');
     ok(!$legend($de) && !str_contains($de, 'aria-required'), 'and no legend');
 });
 
@@ -2703,6 +2706,91 @@ test('HTTP: the public survey falls back per text to the survey language: an opt
     Surveys::deleteWithoutResponses($id);
     db()->exec('DELETE FROM responses');
     Surveys::deleteWithoutResponses($id);
+});
+
+test('HTTP: survey edit tabs; invited-only surveys: participants, new members by a creator, names, access', function (): void {
+    // a survey creator without admin rights
+    $creatorId = Members::create('inv-creator@example.org', false, null, 'Cleo Creator', true);
+    test_account_for($creatorId, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    $jar = [];
+    http_login($jar, 'inv-creator@example.org');
+    $survey = http_survey_create($jar, 'Invited survey', 'identified', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'How are you?', false);
+
+    // two tabs
+    $questionsTab = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
+    ok(str_contains($questionsTab, 'aria-current="page">Questions</a>'), 'the question editor is the default tab');
+    ok(str_contains($questionsTab, 'id="questions-form"') && !str_contains($questionsTab, 'name="answer_mode"'), 'questions tab: questions, no settings');
+    $settingsTab = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
+    ok(str_contains($settingsTab, 'aria-current="page">Settings</a>'), 'settings tab');
+    ok(str_contains($settingsTab, 'name="answer_mode"') && str_contains($settingsTab, 'name="invited_only"') && !str_contains($settingsTab, 'id="questions-form"'), 'settings tab: settings, no questions');
+    ok(str_contains($settingsTab, 'id="participants"'), 'participants card for an identified survey');
+
+    // invited-only needs "identified"
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'anonymous', 'invited_only' => '1'], '&tab=settings');
+    same('"Only invited members" needs the answer mode "Identified".', $r['alert'], 'refused for an anonymous survey');
+    same([303, '/en/admin/survey-edit?id=' . $id . '&tab=settings'], [$r['status'], http_location($r)], 'back to the settings tab');
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified', 'invited_only' => '1'], '&tab=settings');
+    ok(http_survey_ok($r), 'invited-only switched on, survey opened');
+    same(true, Surveys::find($id)['invited_only'], 'stored');
+
+    // a new member, added and invited by the creator
+    $r = http_survey_post($jar, $id, ['action' => 'add_member', 'name' => 'Nina New', 'email' => 'Inv-New@Example.org'], '&tab=settings');
+    same('The member has been added and invited.', $r['alert'], 'added and invited');
+    $nina = Members::findByEmail('inv-new@example.org');
+    same([false, false, $creatorId, 'Nina New'], [$nina['is_admin'], $nina['create_surveys_allowed'], $nina['created_by'], $nina['display_name']], 'no rights, created by the creator');
+    $r = http_survey_post($jar, $id, ['action' => 'add_member', 'name' => 'Nina Again', 'email' => 'inv-new@example.org'], '&tab=settings');
+    same('This address is already a member and has been invited.', $r['alert'], 'an existing address is not added twice');
+    same('Nina New', Members::findByEmail('inv-new@example.org')['display_name'], 'and its name is not changed that way');
+
+    // an existing member, found by search and invited
+    $otto = http_person('inv-other@example.org', false);
+    Members::setDisplayName($otto, 'Otto Other');
+    $found = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings&q=Otto', [], $jar)['body'];
+    ok(str_contains($found, 'Otto Other') && str_contains($found, 'value="' . $otto . '"'), 'member search finds Otto');
+    $r = http_survey_post($jar, $id, ['action' => 'invite_member', 'member_id' => (string) $otto], '&tab=settings');
+    same('The member has been invited.', $r['alert'], 'invited');
+    same([(int) $nina['id'], $otto], array_values(array_intersect(SurveyInvitations::memberIds($id), [(int) $nina['id'], $otto])), 'both on the list');
+
+    // names: the creator may rename whom they added, not other members
+    $r = http_survey_post($jar, $id, ['action' => 'rename_member', 'member_id' => (string) $nina['id'], 'name' => 'Nina Newname'], '&tab=settings');
+    ok(http_survey_ok($r), 'own member renamed');
+    same('Nina Newname', Members::findById((int) $nina['id'])['display_name'], 'stored');
+    $r = http_survey_post($jar, $id, ['action' => 'rename_member', 'member_id' => (string) $otto, 'name' => 'Hacked'], '&tab=settings');
+    same('You can only change the names of members you added yourself.', $r['alert'], 'other member: refused');
+    same('Otto Other', Members::findById($otto)['display_name'], 'unchanged');
+    $list = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
+    ok(str_contains($list, 'name="member_id" value="' . $nina['id'] . '">') && substr_count($list, 'value="rename_member"') === 1, 'only the own member has a rename form');
+
+    // access: not invited -> 403, invited -> the form
+    $link = '/en/survey/' . $survey['slug'];
+    $basicJar = [];
+    Users::create('inv-basic@example.org', 'Basic User', password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    http_login($basicJar, 'inv-basic@example.org');
+    $r = http_request('GET', $link, [], $basicJar);
+    same(403, $r['status'], 'a signed-in user who is not a member: 403');
+    ok(str_contains($r['body'], 'Only for invited participants'), 'with the not-invited message');
+    ok(!str_contains($r['body'], 'How are you?'), 'no questions shown');
+    $form = ['_csrf' => http_csrf($r['body']), '_end' => '1'];
+    same(403, http_request('POST', $link, $form, $basicJar)['status'], 'POST refused too');
+    same(0, Responses::count($id), 'nothing stored');
+
+    $ottoJar = [];
+    http_login($ottoJar, 'inv-other@example.org');
+    $r = http_request('GET', $link, [], $ottoJar);
+    same(200, $r['status'], 'an invited member gets the survey');
+    ok(str_contains($r['body'], 'How are you?'), 'with the questions');
+
+    $r = http_survey_post($jar, $id, ['action' => 'uninvite_member', 'member_id' => (string) $otto], '&tab=settings');
+    same('The member has been removed from the participants.', $r['alert'], 'removed');
+    same(403, http_request('GET', $link, [], $ottoJar)['status'], 'removed: no access any more');
+
+    // invited-only off: every signed-in user again
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified'], '&tab=settings');
+    same(false, Surveys::find($id)['invited_only'], 'switched off');
+    same(200, http_request('GET', $link, [], $basicJar)['status'], 'off: a signed-in user gets the survey');
+    db()->exec('DELETE FROM login_attempts');
 });
 
 if (is_resource($GLOBALS['ss_http']['process'])) {

@@ -8,9 +8,14 @@ declare(strict_types=1);
  * @var list<array> $questions (of the current page) @var ?array $optionsQuestion (a choice question whose options are edited)
  * @var ?array $typed (what was typed in the questions form, if it was refused)
  * @var string $selfBase @var ?string $error @var ?string $notice
+ * @var string $tab 'questions' or 'settings'
+ * @var list<array> $invitations @var string $memberSearch @var list<array> $searchResults
+ * @var bool $mayRenameAll @var int $actorMemberId @var array{name: string, email: string} $addTyped
  */
 $default = (string) $survey['default_locale'];
-$pageUrl = static fn (int $forPage, string $code): string => $selfBase . ($forPage !== $firstPageId ? '&page=' . $forPage : '') . ($code !== $default ? '&locale=' . rawurlencode($code) : '');
+$tabParam = $tab === 'settings' ? '&tab=settings' : '';
+$pageUrl = static fn (int $forPage, string $code): string => $selfBase . $tabParam . ($forPage !== $firstPageId ? '&page=' . $forPage : '') . ($code !== $default ? '&locale=' . rawurlencode($code) : '');
+$tabUrl = static fn (string $to): string => $selfBase . ($to === 'settings' ? '&tab=settings' : '') . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '');
 $self = $pageUrl($currentPageId, $locale);
 $localeUrl = static fn (string $code): string => $pageUrl($currentPageId, $code);
 $pageLabel = static function (array $p) use ($locale, $default, $surveyPages): string {
@@ -33,6 +38,12 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
     <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>
 
+    <ul class="nav nav-tabs mb-4">
+        <li class="nav-item"><a class="nav-link<?= $tab === 'questions' ? ' active' : '' ?>" href="<?= e($tabUrl('questions')) ?>"<?= $tab === 'questions' ? ' aria-current="page"' : '' ?>><?= t('survey.tab_questions') ?></a></li>
+        <li class="nav-item"><a class="nav-link<?= $tab === 'settings' ? ' active' : '' ?>" href="<?= e($tabUrl('settings')) ?>"<?= $tab === 'settings' ? ' aria-current="page"' : '' ?>><?= t('survey.tab_settings') ?></a></li>
+    </ul>
+
+<?php if ($tab === 'settings'): ?>
     <div class="row g-4">
         <div class="col-lg-5">
             <form method="post" action="<?= e($self) ?>" class="card card-body mb-4">
@@ -58,6 +69,11 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                         <input class="form-check-input" type="radio" name="answer_mode" id="mode-identified" value="identified"<?= $survey['answer_mode'] === 'identified' ? ' checked' : '' ?>>
                         <label class="form-check-label" for="mode-identified"><?= t('survey.mode.identified') ?></label>
                         <div class="form-text"><?= t('survey.mode_identified_help') ?></div>
+                    </div>
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" id="survey-invited" name="invited_only" value="1"<?= $survey['invited_only'] ? ' checked' : '' ?>>
+                        <label class="form-check-label" for="survey-invited"><?= t('survey.invited_only') ?></label>
+                        <div class="form-text"><?= t('survey.invited_only_help') ?></div>
                     </div>
                     <div class="form-check mt-3">
                         <input class="form-check-input" type="checkbox" id="survey-public" name="is_public" value="1"<?= $survey['is_public'] ? ' checked' : '' ?>>
@@ -123,6 +139,88 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
                 </div>
                 <div><button class="btn btn-primary" type="submit"><?= t('members.save') ?></button></div>
             </form>
+
+<?php if ($survey['answer_mode'] === 'identified'): ?>
+            <div class="card card-body mb-4" id="participants">
+                <h2 class="h6 fw-semibold mb-1"><?= t('survey.participants') ?> <span class="badge text-bg-secondary"><?= count($invitations) ?></span></h2>
+                <p class="form-text"><?= t($survey['invited_only'] ? 'survey.participants_help_on' : 'survey.participants_help_off') ?></p>
+<?php if ($invitations === []): ?>
+                <p class="small text-body-secondary"><?= t('survey.participants_none') ?></p>
+<?php else: ?>
+                <ul class="list-group list-group-flush mb-3">
+<?php foreach ($invitations as $inv): $mayRename = $mayRenameAll || $inv['created_by'] === $actorMemberId; ?>
+                    <li class="list-group-item px-0 d-flex flex-wrap align-items-center gap-2">
+<?php if ($mayRename): ?>
+                        <form method="post" action="<?= e($self) ?>#participants" class="d-flex gap-2 flex-grow-1">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="rename_member">
+                            <input type="hidden" name="member_id" value="<?= (int) $inv['member_id'] ?>">
+                            <input class="form-control form-control-sm" type="text" name="name" value="<?= e((string) ($inv['display_name'] ?? '')) ?>" maxlength="255" aria-label="<?= t('survey.member_name') ?>">
+                            <button class="btn btn-sm btn-soft" type="submit"><?= t('members.save') ?></button>
+                        </form>
+<?php else: ?>
+                        <span class="flex-grow-1 fw-semibold"><?= e((string) ($inv['display_name'] ?? '–')) ?></span>
+<?php endif; ?>
+                        <span class="small text-body-secondary"><?= e($inv['email']) ?><?= $inv['has_account'] ? '' : ' · ' . t('survey.not_registered') ?></span>
+                        <form method="post" action="<?= e($self) ?>#participants">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="uninvite_member">
+                            <input type="hidden" name="member_id" value="<?= (int) $inv['member_id'] ?>">
+                            <button class="btn btn-sm btn-outline-danger" type="submit"><?= t('survey.uninvite') ?></button>
+                        </form>
+                    </li>
+<?php endforeach; ?>
+                </ul>
+<?php endif; ?>
+
+                <h3 class="h6 mt-2"><?= t('survey.invite_from_members') ?></h3>
+                <form method="get" action="<?= e(url('admin/survey-edit')) ?>#participants" class="d-flex gap-2 mb-2" role="search">
+                    <input type="hidden" name="id" value="<?= (int) $survey['id'] ?>">
+                    <input type="hidden" name="tab" value="settings">
+<?php if ($locale !== $default): ?>
+                    <input type="hidden" name="locale" value="<?= e($locale) ?>">
+<?php endif; ?>
+                    <input class="form-control" type="search" name="q" value="<?= e($memberSearch) ?>" maxlength="100" placeholder="<?= t('survey.member_search') ?>" aria-label="<?= t('survey.member_search') ?>">
+                    <button class="btn btn-soft" type="submit"><?= t('search.submit') ?></button>
+                </form>
+<?php if ($memberSearch !== '' && $searchResults === []): ?>
+                <p class="small text-body-secondary"><?= t('survey.member_search_none') ?></p>
+<?php endif; ?>
+<?php foreach ($searchResults as $m): ?>
+                <form method="post" action="<?= e($self) ?>#participants" class="d-flex align-items-center gap-2 py-1 border-bottom">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="invite_member">
+                    <input type="hidden" name="member_id" value="<?= (int) $m['id'] ?>">
+                    <span class="flex-grow-1"><?= e((string) ($m['display_name'] ?? '–')) ?> <span class="small text-body-secondary"><?= e((string) $m['email']) ?></span></span>
+                    <button class="btn btn-sm btn-primary" type="submit"><?= t('survey.invite') ?></button>
+                </form>
+<?php endforeach; ?>
+
+                <h3 class="h6 mt-4"><?= t('survey.add_member') ?></h3>
+                <p class="form-text"><?= t('survey.add_member_help') ?></p>
+                <form method="post" action="<?= e($self) ?>#participants" class="row g-2">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="add_member">
+                    <div class="col-sm-5"><input class="form-control" type="text" name="name" value="<?= e($addTyped['name']) ?>" maxlength="255" placeholder="<?= t('survey.member_name') ?>" aria-label="<?= t('survey.member_name') ?>" required></div>
+                    <div class="col-sm-5"><input class="form-control" type="email" name="email" value="<?= e($addTyped['email']) ?>" maxlength="254" placeholder="<?= t('login.email') ?>" aria-label="<?= t('login.email') ?>" required></div>
+                    <div class="col-sm-2"><button class="btn btn-primary w-100" type="submit"><?= t('survey.add_and_invite') ?></button></div>
+                </form>
+            </div>
+<?php endif; ?>
+        </div>
+    </div>
+<?php else: ?>
+    <div class="row g-4">
+        <div class="col-xl-10">
+            <ul class="nav nav-pills mb-3" aria-label="<?= t('survey.languages') ?>">
+<?php foreach (locales() as $code): ?>
+                <li class="nav-item">
+                    <a class="nav-link<?= $code === $locale ? ' active' : '' ?>" href="<?= e($localeUrl($code)) ?>"<?= $code === $locale ? ' aria-current="page"' : '' ?>>
+                        <?= e(locale_name($code)) ?><?= !isset($translations[$code]) ? ' <span class="badge text-bg-warning" title="' . t('survey.translation_missing') . '">!</span>' : '' ?>
+                    </a>
+                </li>
+<?php endforeach; ?>
+            </ul>
 
             <div class="card card-body mb-4">
                 <h2 class="h6 fw-semibold mb-3"><?= t('survey.pages') ?></h2>
@@ -358,4 +456,5 @@ $typedValue = static fn (string $kind, int $qid, mixed $fallback): string => is_
 <?php endif; endforeach; ?>
         </div>
     </div>
+<?php endif; ?>
 </main>

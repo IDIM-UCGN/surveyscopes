@@ -138,17 +138,18 @@ final class Surveys
     }
 
     /**
-     * Change answer mode and visibility, at any time, also after responses exist.
-     * Responses already stored keep how they were collected. assertMode() and the
-     * table's CHECK keep an identified survey from being public. A response being
-     * written at the same moment is serialized by the survey row lock (see
+     * Change answer mode, visibility and the invited-only limit, at any time, also after
+     * responses exist. Responses already stored keep how they were collected. assertMode()
+     * and the table's CHECKs keep an identified survey from being public and an anonymous
+     * one from being invited-only (an anonymous survey always stores invited_only = 0). A
+     * response being written at the same moment is serialized by the survey row lock (see
      * Responses::submit()).
      */
-    public static function setAccess(int $id, string $mode, bool $isPublic): void
+    public static function setAccess(int $id, string $mode, bool $isPublic, bool $invitedOnly = false): void
     {
         self::assertMode($mode, $isPublic);
-        db()->prepare('UPDATE surveys SET answer_mode = ?, is_public = ?, updated_at = ? WHERE id = ?')
-            ->execute([$mode, $isPublic ? 1 : 0, db_now(), $id]);
+        db()->prepare('UPDATE surveys SET answer_mode = ?, is_public = ?, invited_only = ?, updated_at = ? WHERE id = ?')
+            ->execute([$mode, $isPublic ? 1 : 0, $mode === 'identified' && $invitedOnly ? 1 : 0, db_now(), $id]);
     }
 
     /**
@@ -219,7 +220,7 @@ final class Surveys
         return $stmt->rowCount() === 1;
     }
 
-    private const SELECT = 'SELECT s.id, s.slug, s.default_locale, s.status, s.answer_mode, s.is_public, s.answer_mode_locked_at,
+    private const SELECT = 'SELECT s.id, s.slug, s.default_locale, s.status, s.answer_mode, s.is_public, s.invited_only, s.answer_mode_locked_at,
             s.created_by, s.created_at, s.updated_at,
             (SELECT COUNT(*) FROM responses r WHERE r.survey_id = s.id) AS response_count
         FROM surveys s';
@@ -239,6 +240,7 @@ final class Surveys
         $row['id'] = (int) $row['id'];
         $row['created_by'] = (int) $row['created_by'];
         $row['is_public'] = (int) $row['is_public'] === 1;
+        $row['invited_only'] = (int) ($row['invited_only'] ?? 0) === 1;
         $row['response_count'] = (int) ($row['response_count'] ?? 0);
         return $row;
     }

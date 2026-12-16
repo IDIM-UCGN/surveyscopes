@@ -34,7 +34,10 @@ $locale = is_string($_GET['locale'] ?? null) && in_array($_GET['locale'], locale
 $firstPageId = SurveyPages::firstId($id);
 $pageInput = $_GET['page'] ?? null;
 $pageId = is_string($pageInput) && ctype_digit($pageInput) && strlen($pageInput) <= 10 && SurveyPages::find((int) $pageInput, $id) !== null ? (int) $pageInput : $firstPageId;
+// Two tabs: the question editor (default) and the survey settings (?tab=settings).
+$tab = ($_GET['tab'] ?? null) === 'settings' ? 'settings' : 'questions';
 $urlFor = static fn (?int $forPage = null, ?int $forQuestion = null): string => url('admin/survey-edit') . '?id=' . $id
+    . ($tab === 'settings' ? '&tab=settings' : '')
     . ($forPage !== null && $forPage !== $firstPageId ? '&page=' . $forPage : '')
     . ($locale !== $default ? '&locale=' . rawurlencode($locale) : '')
     . ($forQuestion !== null ? '&question=' . $forQuestion : '');
@@ -59,6 +62,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $status = $field('status');
         $mode = $field('answer_mode');
         $isPublic = $field('is_public') === '1';
+        $invitedOnly = $field('invited_only') === '1';
         if (!in_array($status, Surveys::STATUSES, true)) {
             $back('survey.invalid_status');
         }
@@ -71,7 +75,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         if ($status === 'open' && Questions::count($id) === 0) {
             $back('survey.no_questions');
         }
-        Surveys::setAccess($id, $mode, $isPublic);
+        if ($invitedOnly && $mode !== 'identified') {
+            $back('survey.invited_needs_identified');
+        }
+        Surveys::setAccess($id, $mode, $isPublic, $invitedOnly);
         Surveys::setStatus($id, $status);
         $back(null);
     }
@@ -336,6 +343,84 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $back(null);
     }
 
+    // ---- participants of an invited-only survey (settings tab) ----
+    $actor = acting_member_id($user);
+    if ($action === 'invite_member') {
+        $memberId = $idField('member_id');
+        if ($memberId === null || Members::findById($memberId) === null) {
+            $back('survey.invite_unknown');
+        }
+        SurveyInvitations::add($id, $memberId, $actor);
+        $back(null, 'survey.invited');
+    }
+
+    if ($action === 'uninvite_member') {
+        $memberId = $idField('member_id');
+        if ($memberId === null || !SurveyInvitations::remove($id, $memberId)) {
+            $back('survey.invite_unknown');
+        }
+        $back(null, 'survey.uninvited');
+    }
+
+    if ($action === 'add_member') {
+        // A survey creator may add people to the member list (name and e-mail only, no rights) and
+        // invites them at once. An address that is already a member is simply invited.
+        $typed = ['add_name' => mb_substr($field('name'), 0, 255, 'UTF-8'), 'add_email' => mb_substr($field('email'), 0, 254, 'UTF-8')];
+        $email = Members::validEmail($field('email'));
+        if ($email === null) {
+            $back('members.invalid_email', old: ['id' => $id] + $typed);
+        }
+        try {
+            $name = Members::cleanDisplayName($field('name'));
+        } catch (InvalidArgumentException) {
+            $back('members.invalid_name', old: ['id' => $id] + $typed);
+        }
+        if ($name === null) {
+            $back('survey.member_name_needed', old: ['id' => $id] + $typed);
+        }
+        $existing = Members::findByEmail($email);
+        if ($existing !== null) {
+            SurveyInvitations::add($id, (int) $existing['id'], $actor);
+            $back(null, 'survey.member_exists_invited');
+        }
+        try {
+            $memberId = Members::create($email, false, $actor, $name, false);
+        } catch (PDOException $e) {
+            if ((int) ($e->errorInfo[1] ?? 0) !== 1062) {
+                throw $e;
+            }
+            $memberId = (int) (Members::findByEmail($email)['id'] ?? 0); // added by someone else in the meantime
+        }
+        audit_member_created($actor, $memberId, false, false);
+        SurveyInvitations::add($id, $memberId, $actor);
+        $back(null, 'survey.member_added_invited');
+    }
+
+    if ($action === 'rename_member') {
+        // Names: admins may change every member's name, a survey creator only those they added.
+        $memberId = $idField('member_id');
+        $member = $memberId !== null ? Members::findById($memberId) : null;
+        if ($member === null || !in_array($memberId, SurveyInvitations::memberIds($id), true)) {
+            $back('survey.invite_unknown');
+        }
+        if (!user_is_admin($user) && $member['created_by'] !== $actor) {
+            $back('survey.rename_not_allowed');
+        }
+        try {
+            $name = Members::cleanDisplayName($field('name'));
+        } catch (InvalidArgumentException) {
+            $back('members.invalid_name');
+        }
+        if ($name === null) {
+            $back('survey.member_name_needed');
+        }
+        if ($name !== $member['display_name']) {
+            Members::setDisplayName($memberId, $name);
+            audit_display_name_changed($actor, $memberId);
+        }
+        $back(null);
+    }
+
     $back('survey.invalid_action');
 }
 
@@ -352,8 +437,22 @@ $optionsQuestion = is_string($questionInput) && ctype_digit($questionInput) && s
 if ($optionsQuestion !== null && !in_array($optionsQuestion['type'], Questions::CHOICE_TYPES, true)) {
     $optionsQuestion = null;
 }
+// Settings tab: the invitation list and a member search to invite more people (?q=).
+$invitations = $tab === 'settings' ? SurveyInvitations::listForSurvey($id) : [];
+$memberSearch = $tab === 'settings' && is_string($_GET['q'] ?? null) ? mb_substr(trim((string) $_GET['q']), 0, 100, 'UTF-8') : '';
+$invitedIds = array_column($invitations, 'member_id');
+$searchResults = $memberSearch !== ''
+    ? array_values(array_filter(Members::listAll($memberSearch, 1, 20), static fn (array $m): bool => !in_array((int) $m['id'], $invitedIds, true)))
+    : [];
 render('admin/survey-edit', [
     'pageTitle' => tr('survey.edit_title'),
+    'tab' => $tab,
+    'invitations' => $invitations,
+    'memberSearch' => $memberSearch,
+    'searchResults' => $searchResults,
+    'mayRenameAll' => user_is_admin($user),
+    'actorMemberId' => acting_member_id($user),
+    'addTyped' => ['name' => (string) ($old['add_name'] ?? ''), 'email' => (string) ($old['add_email'] ?? '')],
     'noIndex' => true,
     'noFollow' => true,
     'survey' => $survey,

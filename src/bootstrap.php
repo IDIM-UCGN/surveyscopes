@@ -58,6 +58,7 @@ require __DIR__ . '/repositories/Settings.php';
 require __DIR__ . '/repositories/Pages.php';
 require __DIR__ . '/repositories/Surveys.php';
 require __DIR__ . '/repositories/SurveyPages.php';
+require __DIR__ . '/repositories/SurveyInvitations.php';
 require __DIR__ . '/repositories/Questions.php';
 require __DIR__ . '/repositories/QuestionOptions.php';
 require __DIR__ . '/repositories/Responses.php';
