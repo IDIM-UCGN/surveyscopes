@@ -1,6 +1,6 @@
 /*
- * SurveyScopes default theme: a calm green, with a blue scheme an admin can switch to under
- * Preferences (the setting adds data-scheme="blue" to <html>; green is the default and adds nothing).
+ * SurveyScopes default theme: a calm green, with nine more schemes an admin can switch to under
+ * Website -> General (the setting adds data-scheme="<name>" to <html>; green is the default and adds nothing).
  *
  * Every colour below comes from the --ss-* tokens. The tokens keep their historic "green" names
  * (instances override them via config 'custom_css'); read them as "the accent colour". The
@@ -55,6 +55,134 @@ html[data-scheme="blue"] {
     --ss-ground: #fbfcfe;
     --ss-border: #e4eaf4;
 }
+html[data-scheme="teal"] {
+    --ss-green: #0e8a8a;
+    --ss-green-dark: #0a5f63;
+    --ss-green-soft: #e7f3f3;
+    --ss-green-wash: #f3f9f9;
+    --ss-green-rgb: 14, 138, 138;
+    --ss-green-dark-rgb: 10, 95, 99;
+    --ss-ink: #192e2e;
+    --ss-ink-soft: #435b5b;
+    --ss-ink-rgb: 25, 46, 46;
+    --ss-muted: #6f8585;
+    --ss-faint: #97aaaa;
+    --ss-ground: #fcfdfd;
+    --ss-border: #e8f3f3;
+}
+
+html[data-scheme="indigo"] {
+    --ss-green: #4f46e5;
+    --ss-green-dark: #3730a3;
+    --ss-green-soft: #edecfc;
+    --ss-green-wash: #f6f6fe;
+    --ss-green-rgb: 79, 70, 229;
+    --ss-green-dark-rgb: 55, 48, 163;
+    --ss-ink: #1a192e;
+    --ss-ink-soft: #45435b;
+    --ss-ink-rgb: 26, 25, 46;
+    --ss-muted: #716f85;
+    --ss-faint: #9897aa;
+    --ss-ground: #fcfcfd;
+    --ss-border: #e8e8f3;
+}
+
+html[data-scheme="violet"] {
+    --ss-green: #7c3aed;
+    --ss-green-dark: #5b21b6;
+    --ss-green-soft: #f2ebfd;
+    --ss-green-wash: #f8f5fe;
+    --ss-green-rgb: 124, 58, 237;
+    --ss-green-dark-rgb: 91, 33, 182;
+    --ss-ink: #21192e;
+    --ss-ink-soft: #4c435b;
+    --ss-ink-rgb: 33, 25, 46;
+    --ss-muted: #786f85;
+    --ss-faint: #9e97aa;
+    --ss-ground: #fcfcfd;
+    --ss-border: #ece8f3;
+}
+
+html[data-scheme="pink"] {
+    --ss-green: #db2777;
+    --ss-green-dark: #9d174d;
+    --ss-green-soft: #fbe9f1;
+    --ss-green-wash: #fdf4f8;
+    --ss-green-rgb: 219, 39, 119;
+    --ss-green-dark-rgb: 157, 23, 77;
+    --ss-ink: #2e1923;
+    --ss-ink-soft: #5b434e;
+    --ss-ink-rgb: 46, 25, 35;
+    --ss-muted: #856f79;
+    --ss-faint: #aa97a0;
+    --ss-ground: #fdfcfc;
+    --ss-border: #f3e8ed;
+}
+
+html[data-scheme="red"] {
+    --ss-green: #dc2626;
+    --ss-green-dark: #991b1b;
+    --ss-green-soft: #fce9e9;
+    --ss-green-wash: #fdf4f4;
+    --ss-green-rgb: 220, 38, 38;
+    --ss-green-dark-rgb: 153, 27, 27;
+    --ss-ink: #2e1919;
+    --ss-ink-soft: #5b4343;
+    --ss-ink-rgb: 46, 25, 25;
+    --ss-muted: #856f6f;
+    --ss-faint: #aa9797;
+    --ss-ground: #fdfcfc;
+    --ss-border: #f3e8e8;
+}
+
+html[data-scheme="orange"] {
+    --ss-green: #ea580c;
+    --ss-green-dark: #9a3412;
+    --ss-green-soft: #fdeee7;
+    --ss-green-wash: #fef7f3;
+    --ss-green-rgb: 234, 88, 12;
+    --ss-green-dark-rgb: 154, 52, 18;
+    --ss-ink: #2e2019;
+    --ss-ink-soft: #5b4b43;
+    --ss-ink-rgb: 46, 32, 25;
+    --ss-muted: #85776f;
+    --ss-faint: #aa9e97;
+    --ss-ground: #fdfcfc;
+    --ss-border: #f3ebe8;
+}
+
+html[data-scheme="ochre"] {
+    --ss-green: #b7791f;
+    --ss-green-dark: #7c5212;
+    --ss-green-soft: #f8f2e9;
+    --ss-green-wash: #fbf8f4;
+    --ss-green-rgb: 183, 121, 31;
+    --ss-green-dark-rgb: 124, 82, 18;
+    --ss-ink: #2e2619;
+    --ss-ink-soft: #5b5143;
+    --ss-ink-rgb: 46, 38, 25;
+    --ss-muted: #857c6f;
+    --ss-faint: #aaa297;
+    --ss-ground: #fdfdfc;
+    --ss-border: #f3eee8;
+}
+
+html[data-scheme="slate"] {
+    --ss-green: #475569;
+    --ss-green-dark: #1e293b;
+    --ss-green-soft: #edeef0;
+    --ss-green-wash: #f6f6f8;
+    --ss-green-rgb: 71, 85, 105;
+    --ss-green-dark-rgb: 30, 41, 59;
+    --ss-ink: #19222e;
+    --ss-ink-soft: #434d5b;
+    --ss-ink-rgb: 25, 34, 46;
+    --ss-muted: #6f7885;
+    --ss-faint: #979faa;
+    --ss-ground: #fcfcfd;
+    --ss-border: #e8ecf3;
+}
+
 body {
     background: var(--ss-ground);
 }
@@ -486,8 +614,8 @@ body {
     display: flex;
     align-items: center;
     gap: .5rem;
-    width: 17rem;
-    max-width: 40vw;
+    width: 24rem;
+    max-width: 45vw;
     border: 1px solid var(--ss-border);
     background: var(--ss-surface);
     border-radius: 10px;
@@ -619,4 +747,15 @@ a.stat-card:hover {
     display: flex;
     justify-content: flex-end;
     padding: 1rem 1.75rem 1.5rem;
+}
+
+/* Colour scheme choice: each option shows the scheme's own logo as a swatch */
+.scheme-choice {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+.scheme-choice img {
+    width: 1.25rem;
+    height: 1.25rem;
 }

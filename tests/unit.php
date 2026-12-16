@@ -949,37 +949,43 @@ test('render(): no page variable has the name of a variable the layout or its pa
     ok(isset($taken['admin']['isAdmin'], $taken['admin']['pending'], $taken['admin']['siteName'], $taken['public']['siteName']), 'the scan sees the layout variables it is meant to guard');
 });
 
-test('app.css: every colour comes from a token; the blue scheme redefines each colour token with its rgb triplet', function (): void {
+test('app.css: every colour comes from a token; each scheme redefines each colour token with its rgb triplet', function (): void {
     $css = (string) file_get_contents(dirname(__DIR__) . '/assets/css/app.css');
-    $root = $blue = null;
     preg_match('/^:root \{(.*?)^\}/ms', $css, $m);
     $root = $m[1] ?? '';
-    preg_match('/^html\[data-scheme="blue"\] \{(.*?)^\}/ms', $css, $m);
-    $blue = $m[1] ?? '';
-    ok($root !== '' && $blue !== '', 'both palette blocks are found');
-    // colour values may only appear in the two palette blocks (and in comments)
-    $rest = str_replace([$root, $blue], '', $css);
+    ok($root !== '', 'the base palette block is found');
+    $blocks = [];
+    foreach (array_slice(SS_COLOR_SCHEMES, 1) as $scheme) {
+        preg_match('/^html\[data-scheme="' . preg_quote($scheme, '/') . '"\] \{(.*?)^\}/ms', $css, $m);
+        $blocks[$scheme] = $m[1] ?? '';
+        ok($blocks[$scheme] !== '', 'palette block for ' . $scheme);
+    }
+    // colour values may only appear in the palette blocks (and in comments)
+    $rest = str_replace(array_merge([$root], array_values($blocks)), '', $css);
     $rest = preg_replace('#/\*.*?\*/#s', '', $rest);
-    $literals = [];
     preg_match_all('/#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d/', (string) $rest, $literals);
     same([], $literals[0], 'no hex or rgb() literal outside the palette blocks');
-    // what the blue block must change: the accent, its dark and soft forms, the greys and the triplets that go with them
-    foreach (['green', 'green-dark', 'green-soft', 'green-wash', 'green-rgb', 'green-dark-rgb', 'ink', 'ink-soft', 'ink-rgb', 'muted', 'faint', 'ground', 'border'] as $token) {
-        ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $blue) === 1, '--ss-' . $token . ' is redefined for blue');
+    $hex = static fn (string $block, string $token): ?string => preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(#[0-9a-fA-F]{6})/', $block, $x) === 1 ? strtolower($x[1]) : null;
+    $triplet = static fn (string $block, string $token): ?string => preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(\d+),\s*(\d+),\s*(\d+)/', $block, $x) === 1 ? sprintf('#%02x%02x%02x', $x[1], $x[2], $x[3]) : null;
+    $tokens = ['green', 'green-dark', 'green-soft', 'green-wash', 'green-rgb', 'green-dark-rgb', 'ink', 'ink-soft', 'ink-rgb', 'muted', 'faint', 'ground', 'border'];
+    foreach ($tokens as $token) {
         ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $root) === 1, '--ss-' . $token . ' exists in the base palette');
     }
-    // a colour and its triplet move together
-    $hex = static function (string $block, string $token): ?string {
-        return preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(#[0-9a-fA-F]{6})/', $block, $x) === 1 ? strtolower($x[1]) : null;
-    };
-    $triplet = static function (string $block, string $token): ?string {
-        return preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(\d+),\s*(\d+),\s*(\d+)/', $block, $x) === 1 ? sprintf('#%02x%02x%02x', $x[1], $x[2], $x[3]) : null;
-    };
     same($hex($root, 'green'), $triplet($root, 'green-rgb'), 'green: base hex = base triplet');
-    same($hex($blue, 'green'), $triplet($blue, 'green-rgb'), 'blue: accent hex = its triplet');
     same($hex($root, 'green-dark'), $triplet($root, 'green-dark-rgb'), 'green dark: hex = triplet');
-    same($hex($blue, 'green-dark'), $triplet($blue, 'green-dark-rgb'), 'blue dark: hex = triplet');
-    ok($hex($root, 'green') !== $hex($blue, 'green'), 'the two schemes differ');
+    $accents = [$hex($root, 'green')];
+    foreach ($blocks as $scheme => $block) {
+        foreach ($tokens as $token) {
+            ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $block) === 1, '--ss-' . $token . ' is redefined for ' . $scheme);
+        }
+        same($hex($block, 'green'), $triplet($block, 'green-rgb'), $scheme . ': accent hex = its triplet');
+        same($hex($block, 'green-dark'), $triplet($block, 'green-dark-rgb'), $scheme . ': dark hex = its triplet');
+        same(strtolower(SS_SCHEME_THEME_COLOR[$scheme]), $hex($block, 'green-dark'), $scheme . ': browser toolbar colour = the dark accent');
+        ok(is_file(dirname(__DIR__) . '/assets/img/logo-' . $scheme . '.svg'), $scheme . ': has a logo');
+        $accents[] = $hex($block, 'green');
+    }
+    same(count(SS_COLOR_SCHEMES), count(array_unique($accents)), 'every scheme has its own accent');
+    same(10, count(SS_COLOR_SCHEMES), 'ten schemes');
     // Bootstrap's own triplets follow the tokens instead of being copied
     ok(preg_match('/--bs-primary-rgb:\s*var\(--ss-green-rgb\)/', $root) === 1 && preg_match('/--bs-link-color-rgb:\s*var\(--ss-green-dark-rgb\)/', $root) === 1, 'Bootstrap primary and link triplets come from the tokens');
     ok(preg_match('/--bs-btn-focus-shadow-rgb:\s*var\(--ss-green-rgb\)/', $css) === 1, 'and the button focus shadow');

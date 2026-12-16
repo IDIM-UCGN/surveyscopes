@@ -13,12 +13,22 @@ const SS_LOGO_MAX_BYTES = 1048576;
 const SS_LOGO_MAX_PIXELS = 4000;
 const SS_LOGO_PATTERN = '/\Alogo-[0-9a-f]{16}\.(png|jpg|webp)\z/';
 const SS_DEFAULT_LOGO = '/assets/img/logo.svg';
-const SS_DEFAULT_LOGO_BLUE = '/assets/img/logo-blue.svg';
 
 /** Colour schemes an admin can choose (setting color_scheme); the first is the default. */
-const SS_COLOR_SCHEMES = ['green', 'blue'];
+const SS_COLOR_SCHEMES = ['green', 'blue', 'teal', 'indigo', 'violet', 'pink', 'red', 'orange', 'ochre', 'slate'];
 /** Browser toolbar colour (meta theme-color) per scheme: the dark accent. */
-const SS_SCHEME_THEME_COLOR = ['green' => '#0f8a5f', 'blue' => '#1a4596'];
+const SS_SCHEME_THEME_COLOR = [
+    'green' => '#0f8a5f',
+    'blue' => '#1a4596',
+    'teal' => '#0a5f63',
+    'indigo' => '#3730a3',
+    'violet' => '#5b21b6',
+    'pink' => '#9d174d',
+    'red' => '#991b1b',
+    'orange' => '#9a3412',
+    'ochre' => '#7c5212',
+    'slate' => '#1e293b',
+];
 
 /** The chosen colour scheme: one of SS_COLOR_SCHEMES, 'green' for a missing or unknown value. */
 function color_scheme(): string
@@ -30,7 +40,8 @@ function color_scheme(): string
 /** Default logo (used while no logo is uploaded) in the colours of the chosen scheme. */
 function default_logo_url(): string
 {
-    return color_scheme() === 'blue' ? SS_DEFAULT_LOGO_BLUE : SS_DEFAULT_LOGO;
+    $scheme = color_scheme();
+    return $scheme === SS_COLOR_SCHEMES[0] ? SS_DEFAULT_LOGO : '/assets/img/logo-' . $scheme . '.svg';
 }
 
 /** Is the public surveys page switched on? (setting show_survey_list, default yes) */

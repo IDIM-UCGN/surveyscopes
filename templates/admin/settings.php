@@ -48,7 +48,7 @@ declare(strict_types=1);
 <?php foreach (SS_COLOR_SCHEMES as $scheme): ?>
                     <div class="form-check form-check-inline">
                         <input class="form-check-input" type="radio" name="color_scheme" id="scheme-<?= e($scheme) ?>" value="<?= e($scheme) ?>"<?= $scheme === $schemeChosen ? ' checked' : '' ?>>
-                        <label class="form-check-label" for="scheme-<?= e($scheme) ?>"><?= t('settings.scheme.' . $scheme) ?></label>
+                        <label class="form-check-label scheme-choice" for="scheme-<?= e($scheme) ?>"><img src="<?= e($scheme === SS_COLOR_SCHEMES[0] ? SS_DEFAULT_LOGO : '/assets/img/logo-' . $scheme . '.svg') ?>" alt=""><?= t('settings.scheme.' . $scheme) ?></label>
                     </div>
 <?php endforeach; ?>
                     <div class="form-text"><?= t('settings.color_scheme_help') ?></div>
