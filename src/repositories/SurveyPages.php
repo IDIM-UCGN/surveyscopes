@@ -107,6 +107,169 @@ final class SurveyPages
     }
 
     /**
+     * Run $fn in a transaction (this one, or a new one) that holds the lock of the survey row, the lock
+     * Responses::submit() takes too. Every edit that reads the order of the questions and then
+     * rewrites it (page breaks, moving a question, deleting one) goes through here, so two requests
+     * cannot work from each other's stale picture. Null if the survey does not exist.
+     */
+    public static function locked(int $surveyId, callable $fn): mixed
+    {
+        $own = !db()->inTransaction();
+        if ($own) {
+            db()->beginTransaction();
+        }
+        try {
+            $lock = db()->prepare('SELECT id FROM surveys WHERE id = ? FOR UPDATE');
+            $lock->execute([$surveyId]);
+            $result = $lock->fetchColumn() !== false ? $fn() : null;
+            if ($own) {
+                db()->commit();
+            }
+            return $result;
+        } catch (Throwable $e) {
+            if ($own && db()->inTransaction()) {
+                db()->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * The structure of the survey as the editor shows it: a list of ['id' => page id, 'questions' =>
+     * [question ids in order]], pages in order, empty pages included. Read it inside locked().
+     */
+    public static function layout(int $surveyId): array
+    {
+        $pages = db()->prepare('SELECT id FROM survey_pages WHERE survey_id = ? ORDER BY position ASC, id ASC');
+        $pages->execute([$surveyId]);
+        $layout = [];
+        foreach ($pages->fetchAll(PDO::FETCH_COLUMN) as $pageId) {
+            $layout[(int) $pageId] = ['id' => (int) $pageId, 'questions' => []];
+        }
+        $questions = db()->prepare('SELECT q.id, q.page_id FROM questions q JOIN survey_pages p ON p.id = q.page_id
+            WHERE q.survey_id = ? ORDER BY p.position ASC, p.id ASC, q.position ASC, q.id ASC');
+        $questions->execute([$surveyId]);
+        foreach ($questions->fetchAll() as $row) {
+            $layout[(int) $row['page_id']]['questions'][] = (int) $row['id'];
+        }
+        return array_values($layout);
+    }
+
+    /**
+     * Make the survey look like $layout (the shape layout() returns): pages numbered 1..n in that
+     * order, each question on its page and numbered 1..n there; rows that already match are not
+     * written. Pages that exist but are not in $layout are deleted, after their questions have moved
+     * out (a page that still has questions is never deleted, that would cascade: it throws). Only
+     * page_id and position of a question are written, never its wording or required flag, so no
+     * answer changes meaning. Call inside locked(); new pages must exist already.
+     */
+    public static function apply(int $surveyId, array $layout): void
+    {
+        $now = db_now();
+        $pages = db()->prepare('SELECT id, position FROM survey_pages WHERE survey_id = ?');
+        $pages->execute([$surveyId]);
+        $pagePositions = array_map('intval', $pages->fetchAll(PDO::FETCH_KEY_PAIR));
+        $questions = db()->prepare('SELECT id, page_id, position FROM questions WHERE survey_id = ?');
+        $questions->execute([$surveyId]);
+        $current = [];
+        foreach ($questions->fetchAll() as $row) {
+            $current[(int) $row['id']] = [(int) $row['page_id'], (int) $row['position']];
+        }
+        $setPage = db()->prepare('UPDATE survey_pages SET position = ?, updated_at = ? WHERE id = ? AND survey_id = ?');
+        $setQuestion = db()->prepare('UPDATE questions SET page_id = ?, position = ?, updated_at = ? WHERE id = ? AND survey_id = ?');
+        $kept = [];
+        foreach ($layout as $i => $page) {
+            $kept[] = $page['id'];
+            if (!isset($pagePositions[$page['id']])) {
+                throw new InvalidArgumentException('The page does not belong to the survey.');
+            }
+            if ($pagePositions[$page['id']] !== min(self::POSITION_MAX, $i + 1)) {
+                $setPage->execute([min(self::POSITION_MAX, $i + 1), $now, $page['id'], $surveyId]);
+            }
+            foreach ($page['questions'] as $j => $questionId) {
+                if (!isset($current[$questionId])) {
+                    throw new InvalidArgumentException('The question does not belong to the survey.');
+                }
+                $want = [$page['id'], min(Questions::POSITION_MAX, $j + 1)];
+                if ($current[$questionId] !== $want) {
+                    $setQuestion->execute([$want[0], $want[1], $now, $questionId, $surveyId]);
+                }
+            }
+        }
+        $drop = db()->prepare('DELETE FROM survey_pages WHERE id = ? AND survey_id = ?
+            AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.page_id = survey_pages.id)');
+        foreach (array_diff(array_keys($pagePositions), $kept) as $pageId) {
+            $drop->execute([$pageId, $surveyId]);
+            if ($drop->rowCount() !== 1) {
+                throw new RuntimeException('A page that still has questions cannot be removed.');
+            }
+        }
+    }
+
+    /**
+     * Start a new page after the question: the questions behind it on its page move to a new page
+     * that follows it. Returns the id of the new page, or null (changing nothing) if the question
+     * is not in the survey or is the last one of its page (a break there would make an empty page).
+     */
+    public static function insertBreakAfter(int $surveyId, int $questionId): ?int
+    {
+        $result = self::locked($surveyId, static function () use ($surveyId, $questionId): ?int {
+            $layout = self::layout($surveyId);
+            foreach ($layout as $i => $page) {
+                $k = array_search($questionId, $page['questions'], true);
+                if ($k === false) {
+                    continue;
+                }
+                if ($k === count($page['questions']) - 1) {
+                    return null;
+                }
+                $new = self::create($surveyId, 0);
+                $tail = array_splice($layout[$i]['questions'], $k + 1);
+                array_splice($layout, $i + 1, 0, [['id' => $new, 'questions' => $tail]]);
+                self::apply($surveyId, $layout);
+                return $new;
+            }
+            return null;
+        });
+        return is_int($result) ? $result : null;
+    }
+
+    /**
+     * Remove the break above a page: its questions join the end of the previous page and the page,
+     * with its title and intro, is gone. False, changing nothing, for the first page (it has no break
+     * above it, so a survey always keeps its first page) or a page that is not the survey's.
+     */
+    public static function removeBreak(int $surveyId, int $pageId): bool
+    {
+        return self::locked($surveyId, static function () use ($surveyId, $pageId): bool {
+            $layout = self::layout($surveyId);
+            $at = array_search($pageId, array_column($layout, 'id'), true);
+            if ($at === false || $at === 0) {
+                return false;
+            }
+            $layout[$at - 1]['questions'] = array_merge($layout[$at - 1]['questions'], $layout[$at]['questions']);
+            array_splice($layout, $at, 1);
+            self::apply($surveyId, $layout);
+            return true;
+        }) === true;
+    }
+
+    /** Delete the pages without questions, except that a survey keeps at least one page. */
+    public static function dropEmpty(int $surveyId): void
+    {
+        self::locked($surveyId, static function () use ($surveyId): void {
+            $layout = self::layout($surveyId);
+            $keep = array_values(array_filter($layout, static fn (array $p): bool => $p['questions'] !== []));
+            if ($keep === [] && $layout !== []) {
+                $keep = [$layout[0]];
+            }
+            if (count($keep) < count($layout)) {
+                self::apply($surveyId, $keep);
+            }
+        });
+    }
+
+    /**
      * Delete a page of the survey. Returns false, changing nothing, if it has questions, is the last
      * page of the survey, or does not belong to the survey. The survey row is locked so two
      * requests cannot delete the last two pages together.

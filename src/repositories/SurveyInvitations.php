@@ -26,6 +26,22 @@ final class SurveyInvitations
         ], $stmt->fetchAll());
     }
 
+    /** How many members are on the list. */
+    public static function count(int $surveyId): int
+    {
+        $stmt = db()->prepare('SELECT COUNT(*) FROM survey_invitations WHERE survey_id = ?');
+        $stmt->execute([$surveyId]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /** Empty the list (a survey stops being invited-only); returns how many were removed. */
+    public static function clear(int $surveyId): int
+    {
+        $stmt = db()->prepare('DELETE FROM survey_invitations WHERE survey_id = ?');
+        $stmt->execute([$surveyId]);
+        return $stmt->rowCount();
+    }
+
     /** Member ids on the list. */
     public static function memberIds(int $surveyId): array
     {
