@@ -1630,7 +1630,7 @@ test('HTTP: public survey list and gating: draft, closed, secret, fallback', fun
     }
     same(404, http_request('GET', '/en/survey/' . str_repeat('0', 32), [], $anon)['status'], 'unknown slug: 404');
 
-    $r = http_request('GET', '/en/survey/' . $secret['slug'], [], $anon);
+    $r = http_request('GET', '/en/survey/' . $secret['slug'] . '?start=1', [], $anon);
     same(200, $r['status'], 'secret link works');
     same('no-referrer', $r['headers']['referrer-policy'][0] ?? null, 'Referrer-Policy: no-referrer');
     ok(str_contains($r['headers']['x-robots-tag'][0] ?? '', 'noindex'), 'X-Robots-Tag noindex');
@@ -1657,7 +1657,7 @@ test('HTTP: anonymous answers: token, required, locking, throttle', function ():
     $opt = (int) $qs[1]['id'];
     $path = '/en/survey/' . $survey['slug'];
     $anon = [];
-    $form = http_form_token(http_request('GET', $path, [], $anon)['body']);
+    $form = http_form_token(http_request('GET', $path . '?start=1', [], $anon)['body']);
 
     $r = http_request('POST', $path, ['q' => [$req => 'x']], $anon);
     same(400, $r['status'], 'no token: 400');
@@ -1791,7 +1791,7 @@ test('HTTP: truncated form posts (no _end) are refused: admin questions form and
     ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'survey opened');
     $path = '/en/survey/' . $survey['slug'];
     $anon = [];
-    $page = http_request('GET', $path, [], $anon)['body'];
+    $page = http_request('GET', $path . '?start=1', [], $anon)['body'];
     ok(http_sentinel_is_last($form($page, '<form method="post"')), 'public form: _end is the last field');
     $token = http_form_token($page);
     $max = (int) auth_setting('max_attempts_survey_ip');
@@ -1825,7 +1825,7 @@ test('HTTP: truncated form posts (no _end) are refused: admin questions form and
     }
     $fields = 'http_form_fields';
     $adminFields = $fields($form(http_request('GET', $adminPath . '&edit=' . $q1, [], $jar)['body'], 'id="question-form-' . $q1 . '"'));
-    $publicFields = $fields($form(http_request('GET', $path, [], $anon)['body'], '<form method="post"'));
+    $publicFields = $fields($form(http_request('GET', $path . '?start=1', [], $anon)['body'], '<form method="post"'));
     ok(count($adminFields) >= 4 && count($publicFields) > 10, 'the rendered forms are longer than the limit of the second server');
     $snapshot = json_encode(Questions::listForSurvey($id));
     $port = http_free_port();
@@ -1857,7 +1857,7 @@ test('HTTP: identified surveys need a signed-in member; any member may answer', 
     $path = '/en/survey/' . $survey['slug'];
 
     $anon = [];
-    $r = http_request('GET', $path, [], $anon);
+    $r = http_request('GET', $path . '?start=1', [], $anon);
     same([302, '/en/login?next=' . rawurlencode($path)], [$r['status'], http_location($r)], 'signed out: redirected through login');
     $r = http_request('POST', $path, ['q' => [1 => 'x']], $anon);
     ok($r['status'] === 302 || $r['status'] === 400, 'signed-out POST is not accepted');
@@ -1867,7 +1867,7 @@ test('HTTP: identified surveys need a signed-in member; any member may answer', 
     $member = [];
     $r = http_login($member, 'sv-member@example.org', SS_HTTP_PASSWORD, ['next' => $path]);
     same([303, $path], [$r['status'], http_location($r)], 'after login the member returns to the survey');
-    $page = http_request('GET', $path, [], $member);
+    $page = http_request('GET', $path . '?start=1', [], $member);
     same(200, $page['status'], 'the form');
     $qid = (int) Questions::listForSurvey($id)[0]['id'];
     $r = http_request('POST', $path, ['q' => [$qid => 'Me']], $member);
@@ -1904,7 +1904,7 @@ test('HTTP: delete a survey: confirmation first, blocked once responses exist', 
     http_survey_post($jar, $kid, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     $anon = [];
     $p = '/en/survey/' . $kept['slug'];
-    $form = http_form_token(http_request('GET', $p, [], $anon)['body']);
+    $form = http_form_token(http_request('GET', $p . '?start=1', [], $anon)['body']);
     $qid = (int) Questions::listForSurvey($kid)[0]['id'];
     same(303, http_request('POST', $p, ['_form' => $form, '_end' => '1', 'q' => [$qid => 'a']], $anon)['status'], 'a response arrives');
     $path = '/en/admin/survey-delete?id=' . $kid;
@@ -1993,11 +1993,22 @@ test('HTTP: the survey description is plain text: nothing is parsed, HTML is esc
     ok(http_survey_ok($r), 'description saved');
     http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous', 'is_public' => '1']);
     $anon = [];
+    // The description is shown on the survey's introduction (before the questions), as plain text.
     $body = http_request('GET', '/en/survey/' . $survey['slug'], [], $anon)['body'];
     ok(str_contains($body, '**bold** and *italic*') && str_contains($body, '## Heading'), 'markers are shown literally');
     ok(!str_contains($body, '<strong>') && !str_contains($body, '<em>') && !str_contains($body, '<h2>') && !str_contains($body, 'href="https://example.org"'), 'no bold, italic, heading or link is created');
     ok(!str_contains($body, '<script>alert(1)') && str_contains($body, '&lt;script&gt;alert(1)&lt;/script&gt;'), 'HTML is escaped');
     ok(str_contains($body, "<br />\n<br />"), 'the blank line still breaks the text');
+    // not on the questions; in the list of surveys it is the same plain text, inside the item that opens
+    $questionsPage = http_request('GET', '/en/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
+    $main = (string) substr($questionsPage, (int) strpos($questionsPage, '<main'));
+    ok(!str_contains($main, '**bold**') && !str_contains($main, 'alert(1)'), 'the questions do not repeat the description');
+    $list = http_request('GET', '/en/surveys', [], $anon)['body'];
+    $link = strpos($list, 'href="/en/survey/' . $survey['slug'] . '?start=1"');
+    $open = (int) strrpos(substr($list, 0, (int) $link), '<details');
+    $item = $link === false ? '' : (string) substr($list, $open, (int) strpos($list, '</details>', $open) - $open);
+    ok(str_contains($item, '**bold** and *italic*') && str_contains($item, '## Heading'), 'the list shows the same text, markers literally');
+    ok(!str_contains($item, '<strong>') && !str_contains($item, '<em>') && !str_contains($item, '<h2>') && !str_contains($item, 'href="https://example.org"') && !str_contains($item, '<script>alert(1)') && str_contains($item, '&lt;script&gt;alert(1)&lt;/script&gt;'), 'nothing is parsed and HTML is escaped there too');
     $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
     ok(!str_contains($edit, 'Formatting:'), 'the edit page no longer promises formatting');
 });
@@ -2219,7 +2230,7 @@ test('HTTP: a user who is not a member: signs in, is refused everywhere in the a
     $r = http_request('POST', '/en/admin/member-add', ['_csrf' => http_csrf($page['body']), 'email' => 'sneak2@example.org'], $basic);
     same([403, null], [$r['status'], Members::findByEmail('sneak2@example.org')], 'POST refused, nothing created');
 
-    $page = http_request('GET', $path, [], $basic);
+    $page = http_request('GET', $path . '?start=1', [], $basic);
     ok(str_contains($page['body'], '<textarea'), 'sees the form of the identified survey');
     $csrf = http_csrf($page['body']);
     $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'From a plain account']], $basic);
@@ -2252,14 +2263,14 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     $memberId = http_person('once-member@example.org', false);
     $member = [];
     http_login($member, 'once-member@example.org');
-    $page = http_request('GET', $path, [], $member);
+    $page = http_request('GET', $path . '?start=1', [], $member);
     ok(str_contains($page['body'], '<textarea'), 'first visit: the form');
     $csrf = http_csrf($page['body']);
     $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'First']], $member);
     same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'first answer accepted');
     ok(str_contains(http_request('GET', $path . '?thanks=1', [], $member)['body'], 'Thank you'), 'the thank-you page still works');
 
-    $again = http_request('GET', $path, [], $member);
+    $again = http_request('GET', $path . '?start=1', [], $member);
     same(200, $again['status'], 'second visit: a normal page, not an error');
     ok(str_contains($again['body'], 'Already answered') && !str_contains($again['body'], '<textarea'), 'neutral message, no form');
     $r = http_request('POST', $path, ['_csrf' => $csrf, '_end' => '1', 'q' => [$qid => 'Second']], $member);
@@ -2273,7 +2284,7 @@ test('HTTP: identified survey: a member answers once, the second try gets the ne
     http_person('once-member2@example.org', false);
     $second = [];
     http_login($second, 'once-member2@example.org');
-    $page2 = http_request('GET', $path, [], $second);
+    $page2 = http_request('GET', $path . '?start=1', [], $second);
     ok(str_contains($page2['body'], '<textarea'), 'another member sees the form');
     same(303, http_request('POST', $path, ['_csrf' => http_csrf($page2['body']), '_end' => '1', 'q' => [$qid => 'Mine']], $second)['status'], 'and can answer');
     same(2, Responses::count($sid), 'two responses');
@@ -2406,17 +2417,17 @@ test('HTTP: pages, question types and options: admin editing page by page, and t
     ok(http_survey_ok($r), 'opened');
     $public = '/en/survey/' . $survey['slug'];
     $anon = [];
-    $html = http_request('GET', $public, [], $anon)['body'];
+    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
     $token = http_form_token($html);
-    ok(str_contains($html, '<h2 class="h4 mt-4 mb-2">About you</h2>') && str_contains($html, 'of introduction'), 'a page with a title gets a heading and its intro');
-    ok(substr_count($html, '<h2 class="h4 mt-4 mb-2">') === 1, 'the first page has no heading');
+    ok(str_contains($html, '<h2 class="h4 survey-page-title" id="page-2-title">About you</h2>') && str_contains($html, 'of introduction'), 'a page with a title gets a heading and its intro');
+    ok(substr_count($html, 'survey-page-title') === 1, 'the first page has no heading');
     ok(str_contains($html, 'name="q[' . $qEmail . ']"') && str_contains($html, 'type="email"'), 'an e-mail field');
     ok(str_contains($html, 'name="q[' . $qInt . ']"') && str_contains($html, 'inputmode="numeric"'), 'a number field');
     ok(substr_count($html, 'type="radio"') === 2 && str_contains($html, 'name="q[' . $qSingle . ']" value="yes"'), 'radio buttons');
     ok(substr_count($html, 'type="checkbox"') === 3 && str_contains($html, 'name="q[' . $qMulti . '][]" value="green"'), 'check boxes');
     ok(str_contains($html, '<fieldset') && str_contains($html, 'Which colours?'), 'a choice question is a fieldset with a legend');
     Surveys::saveTranslation($id, 'de', 'Typen', null);
-    $de = http_request('GET', '/de/survey/' . $survey['slug'], [], $anon)['body'];
+    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
     ok(str_contains($de, '>Ja<') && str_contains($de, '>Nein<'), 'the German form uses the German labels');
     ok(str_contains($de, '>Red<') && str_contains($de, 'Which colours?'), 'and falls back to the survey\'s language for what is not translated');
 
@@ -2695,14 +2706,14 @@ test('HTTP: the public survey falls back per text to the survey language: an opt
     $new = QuestionOptions::add($q, 'late', 2);
     QuestionOptions::saveLabel($new, 'en', 'Late option');
     throws(AnswersLockedException::class, fn () => QuestionOptions::saveLabel($new, 'de', 'Späte Option'), 'and it cannot get a German label any more');
-    $de = http_request('GET', '/de/survey/' . $survey['slug'], [])['body'];
+    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [])['body'];
     ok(str_contains($de, 'Wähle eins') && str_contains($de, '>Alte Option</label>'), 'German page: translated texts are shown in German');
     ok(str_contains($de, '>Late option</label>'), 'German page: the option without a German label shows the English one, not a blank');
     ok(!str_contains($de, '></label>') && !str_contains($de, '>late</label>'), 'no empty label, no raw key');
     $partial = 'Einige Texte auf dieser Seite gibt es nicht in Ihrer Sprache; sie werden auf English angezeigt.';
     ok(str_contains($de, $partial), 'German page: a notice says some texts are shown in English');
     ok(!str_contains($de, 'Diese Umfrage gibt es nicht in Ihrer Sprache'), 'and it is not the whole-survey notice');
-    $en = http_request('GET', '/en/survey/' . $survey['slug'], [])['body'];
+    $en = http_request('GET', '/en/survey/' . $survey['slug'] . '?start=1', [])['body'];
     ok(str_contains($en, '>Late option</label>') && str_contains($en, '>Old option</label>'), 'English page: both in English');
     ok(!str_contains($en, 'Some texts on this page'), 'English page (the survey own language): no notice');
 
@@ -2719,14 +2730,14 @@ test('HTTP: the public survey falls back per text to the survey language: an opt
     SurveyPages::saveTranslation(SurveyPages::firstId($wid), 'de', 'Teil', null);
     Surveys::saveTranslation($wid, 'de', 'Ganz', null);
     Surveys::setStatus($wid, 'open');
-    $wde = http_request('GET', '/de/survey/' . $whole['slug'], [])['body'];
+    $wde = http_request('GET', '/de/survey/' . $whole['slug'] . '?start=1', [])['body'];
     ok(str_contains($wde, '>Ix</label>') && !str_contains($wde, 'nicht in Ihrer Sprache'), 'German page, all texts in German: no notice at all');
     // a survey with no German translation: only the whole-survey notice, not both
     $none = http_survey_create($jar, 'None', 'anonymous', false);
     $nq = Questions::create((int) $none['id'], 1, false, 'text');
     Questions::savePrompt($nq, 'en', 'Only English');
     Surveys::setStatus((int) $none['id'], 'open');
-    $nde = http_request('GET', '/de/survey/' . $none['slug'], [])['body'];
+    $nde = http_request('GET', '/de/survey/' . $none['slug'] . '?start=1', [])['body'];
     ok(str_contains($nde, 'Diese Umfrage gibt es nicht in Ihrer Sprache') && !str_contains($nde, 'Einige Texte auf dieser Seite'), 'no German translation at all: the whole-survey notice only');
     Surveys::deleteWithoutResponses($wid);
     Surveys::deleteWithoutResponses((int) $none['id']);
@@ -2806,7 +2817,7 @@ test('HTTP: survey edit tabs; invited-only surveys: participants, new members by
 
     $ottoJar = [];
     http_login($ottoJar, 'inv-other@example.org');
-    $r = http_request('GET', $link, [], $ottoJar);
+    $r = http_request('GET', $link . '?start=1', [], $ottoJar);
     same(200, $r['status'], 'an invited member gets the survey');
     ok(str_contains($r['body'], 'How are you?'), 'with the questions');
 
@@ -3240,10 +3251,13 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
     ok(http_survey_ok($r), 'opened');
     $public = '/en/survey/' . $survey['slug'];
     $anon = [];
-    $html = http_request('GET', $public, [], $anon)['body'];
+    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
     $token = http_form_token($html);
     ok(str_contains($html, 'This group only applies if: “Choice” is “Yes”.'), 'the group says when it applies');
     ok(str_contains($html, 'Only applies if: “Age” is at least 18. Required if it applies to you.'), 'the question says when it applies');
+    // only the group with a rule carries a note: a group without one gets no (empty) paragraph
+    same(1, substr_count($html, '<p class="form-text mb-3">'), 'exactly one group note: the groups without conditions have none');
+    ok(!str_contains($html, '<p class="form-text mb-3"></p>'), 'and no empty note paragraph');
     $tag = static fn (string $h, int $q): string => preg_match('/<(?:input|textarea)[^>]*name="q\[' . $q . '\]"[^>]*>/', $h, $m) === 1 ? $m[0] : '';
     ok($tag($html, $detail) !== '' && !str_contains($tag($html, $detail), 'required'), 'a required question in a conditional group has no required attribute');
     ok($tag($html, $adult) !== '' && !str_contains($tag($html, $adult), 'required'), 'nor a required question with a condition of its own');
@@ -3251,7 +3265,7 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
     ok(str_contains($tag($html, $choice), 'required'), 'the first radio button of a required choice keeps it');
     ok(!str_contains($tag($html, $detail) . $tag($html, $adult), 'aria-required'), 'and not on the conditional ones');
     ok(str_contains($html, 'Detail') && str_contains($html, 'Adult'), 'the conditional questions are on the page');
-    $de = http_request('GET', '/de/survey/' . $survey['slug'], [], $anon)['body'];
+    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
     ok(str_contains($de, 'Diese Fragengruppe gilt nur, wenn:') && str_contains($de, 'Gilt nur, wenn:'), 'the German notes');
 
     $send = static fn (array $q) => http_request('POST', $public, ['_form' => $token, '_end' => '1', 'q' => $q], $anon);
@@ -3323,13 +3337,13 @@ test('HTTP: the note of a condition says what a blank and a not-asked source do 
     SurveyRules::add($id, 'question', $three, 1, $choice, 'not_answered', null);
     ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'opened');
     $anon = [];
-    $html = http_request('GET', '/en/survey/' . $survey['slug'], [], $anon)['body'];
+    $html = http_request('GET', '/en/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
     $suffix = ' (also if it was left blank, but not if that question did not apply to you)';
     ok(str_contains($html, 'Only applies if: “Choice” is not “No”' . $suffix . '.'), 'English: not_equals says a blank counts, a question that did not apply does not');
     ok(str_contains($html, 'Only applies if: “Tags” does not include “A”' . $suffix . '.'), 'English: not_includes says the same');
     ok(str_contains($html, '“Choice” was not answered (or did not apply to you)'), 'English: not_answered covers the not-asked case too');
     ok(!str_contains($html, '(also if it was left blank)') && !str_contains($html, '” was left blank'), 'the old wording is gone');
-    $de = http_request('GET', '/de/survey/' . $survey['slug'], [], $anon)['body'];
+    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
     ok(str_contains($de, 'ist nicht „No“ (auch wenn nicht beantwortet, aber nicht, wenn diese Frage für Sie nicht galt)') || str_contains($de, 'nicht, wenn diese Frage für Sie nicht galt)'), 'German: not_equals');
     ok(substr_count($de, 'aber nicht, wenn diese Frage für Sie nicht galt') === 2, 'German: not_equals and not_includes both carry it');
     ok(str_contains($de, 'wurde nicht beantwortet (oder galt für Sie nicht)'), 'German: not_answered');
@@ -3338,6 +3352,260 @@ test('HTTP: the note of a condition says what a blank and a not-asked source do 
     $path = '/en/admin/survey-edit?id=' . $id;
     $editor = http_request('GET', $path . '&rule=p:' . $p2 . '&source=' . $choice, [], $jar)['body'];
     ok(str_contains($editor, 'is not (also if left blank, but not if the question was not asked)') && str_contains($editor, 'was not answered (or was not asked)'), 'the editor offers the same words');
+});
+
+test('HTTP: the note of a conditional group is escaped: a question prompt with HTML characters is shown as text', function (): void {
+    [, $adminId] = http_admin_session('sv-note-escape@example.org');
+    $id = Surveys::create('en', 'Note escape', 'anonymous', true, $adminId);
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($id): int {
+        $q = Questions::create($id, Questions::nextPosition($id, $page), true, $type, $page);
+        Questions::savePrompt($q, 'en', $prompt);
+        foreach ($keys as $i => $key) {
+            QuestionOptions::saveLabel((int) QuestionOptions::add($q, $key, $i + 1), 'en', ucfirst($key));
+        }
+        return $q;
+    };
+    $source = $make('single_choice', $p1, 'Pick <b>one</b> & "go"', ['yes', 'no']);
+    $make('text', $p2, 'Follow-up');
+    SurveyRules::add($id, 'page', $p2, 1, $source, 'equals', 'yes');
+    Surveys::setStatus($id, 'open');
+    $anon = [];
+    $html = http_request('GET', '/en/survey/' . Surveys::find($id)['slug'] . '?start=1', [], $anon)['body'];
+    ok(str_contains($html, 'This group only applies if: “Pick &lt;b&gt;one&lt;/b&gt; &amp; &quot;go&quot;” is “Yes”.'), 'the group note shows the prompt as text, escaped once');
+    ok(!str_contains($html, '<b>one</b>'), 'the markup in the prompt is not live anywhere on the page');
+    same(1, substr_count($html, '<p class="form-text mb-3">'), 'one note, for the one conditional group');
+});
+
+test('HTTP: the public survey page: one reading column, a section per page, and "Page N of M" with page links only from two pages on', function (): void {
+    [, $adminId] = http_admin_session('sp-admin@example.org');
+    // a survey with one text question per page; $titles has one entry per page ('' = a page without a title)
+    $build = static function (array $titles, array $required = []) use ($adminId): array {
+        $id = Surveys::create('en', 'Pages survey', 'anonymous', true, $adminId);
+        $questions = [];
+        foreach ($titles as $i => $title) {
+            $page = $i === 0 ? SurveyPages::firstId($id) : SurveyPages::create($id, $i + 1);
+            if ($title !== '') {
+                SurveyPages::saveTranslation($page, 'en', $title, null);
+            }
+            $q = Questions::create($id, 1, in_array($i, $required, true), 'text', $page);
+            Questions::savePrompt($q, 'en', 'Question on page ' . ($i + 1));
+            $questions[] = $q;
+        }
+        Surveys::setStatus($id, 'open');
+        return [$id, '/en/survey/' . Surveys::find($id)['slug'], $questions];
+    };
+    $anon = [];
+
+    [$id, $path, $questions] = $build(['', 'Second page', ''], [1]);
+    // without a description the survey opens on its questions; the title is not shown above them
+    $html = http_request('GET', $path . '?start=1', [], $anon)['body'];
+    $body = (string) substr($html, (int) strpos($html, '<main'));
+    ok(!str_contains($body, 'display-6') && !str_contains($body, 'class="lead') && str_contains($body, '<h1 class="visually-hidden">Pages survey</h1>'), 'the title is not shown as a heading, but the page keeps its h1 for screen readers');
+    ok(str_contains($html, '<title>Pages survey'), 'and the title is still the title of the browser tab');
+    same(1, substr_count($body, '<h1'), 'one h1');
+    ok(!str_contains($body, 'Participate'), 'no introduction, so no Participate button');
+    same(1, substr_count($html, '<div class="survey-shell">'), 'one reading column');
+    ok(!str_contains($html, 'col-lg-8') && !str_contains($html, 'justify-content-center'), 'no grid classes decide the width');
+    same(3, substr_count($html, '<section class="survey-page"'), 'a section per page');
+    foreach ([1, 2, 3] as $n) {
+        ok(str_contains($html, ' id="page-' . $n . '"'), 'page ' . $n . ' has its id');
+        ok(str_contains($html, '<p class="survey-page-eyebrow">Page ' . $n . ' of 3</p>'), 'page ' . $n . ' has the label "Page ' . $n . ' of 3" above it');
+        ok(str_contains($html, '<span class="visually-hidden">Page ' . $n . ' of 3</span>'), 'and its link in the page list says the same to screen readers');
+        ok(str_contains($html, 'href="#page-' . $n . '"'), 'and has a link in the page list');
+    }
+    same(1, substr_count($html, '<ol class="survey-steps">'), 'one page list');
+    ok(str_contains($html, '<nav aria-label="Pages of this survey">'), 'with a name for screen readers');
+    same(1, substr_count($html, 'survey-page-title'), 'only the page with a title has a heading');
+    ok(str_contains($html, '<h2 class="h4 survey-page-title" id="page-2-title">Second page</h2>'), 'the second page');
+    same(1, substr_count($html, 'aria-labelledby="page-'), 'and only that section is labelled by it');
+    ok(!str_contains($html, 'aria-current="step"'), 'no page is marked as current while all pages are on one screen');
+    ok(!str_contains($html, 'needs correcting'), 'no page is flagged before anything was sent');
+
+    // a refused answer flags the page it is on, and only that page
+    $token = http_form_token($html);
+    $r = http_request('POST', $path, ['_form' => $token, '_end' => '1', 'q' => [$questions[0] => 'a', $questions[1] => '', $questions[2] => 'c']], $anon);
+    same(422, $r['status'], 'the required question of page 2 is missing: refused');
+    same(1, substr_count($r['body'], 'class="has-error"'), 'one page is flagged');
+    ok(str_contains($r['body'], 'href="#page-2" class="has-error"'), 'page 2');
+    same(1, substr_count($r['body'], 'this page has an answer that needs correcting'), 'with text for screen readers');
+
+    // German
+    $de = http_request('GET', '/de' . substr($path, 3) . '?start=1', [], $anon)['body'];
+    ok(str_contains($de, 'Seite 2 von 3') && str_contains($de, 'Seiten dieser Umfrage'), 'German labels');
+
+    // a single page: no list, no "Page 1 of 1", still a section and its heading
+    [, $onePath] = $build(['Only page']);
+    $one = http_request('GET', $onePath . '?start=1', [], $anon)['body'];
+    same(1, substr_count($one, '<section class="survey-page"'), 'one section');
+    ok(!str_contains($one, 'survey-steps') && !str_contains($one, 'Page 1 of') && !str_contains($one, 'survey-page-eyebrow'), 'no page list and no page label for one page');
+    ok(str_contains($one, '>Only page</h2>'), 'its heading stays');
+
+    // the other states use the same column
+    [$closed, $closedPath] = $build(['', '']);
+    Surveys::setStatus($closed, 'draft');
+    $unavailable = http_request('GET', $closedPath, [], $anon)['body'];
+    ok(str_contains($unavailable, '<div class="survey-shell">') && !str_contains($unavailable, 'col-lg-8'), 'a survey that is not open uses the column too');
+
+    // a survey with a description opens on an introduction: title, description, a Participate button, no questions
+    Surveys::saveTranslation($id, 'en', 'Pages survey', "A description that is shown on the introduction\nin two lines");
+    $intro = http_request('GET', $path, [], $anon);
+    same(200, $intro['status'], 'the introduction');
+    $introMain = (string) substr($intro['body'], (int) strpos($intro['body'], '<main'), (int) strpos($intro['body'], '</main>') - (int) strpos($intro['body'], '<main'));
+    ok(str_contains($introMain, '<h1 class="display-6 fw-bold mb-3">Pages survey</h1>'), 'it shows the survey title');
+    ok(str_contains($introMain, '<div class="lead mb-3">A description that is shown on the introduction<br />'), 'and the whole description');
+    ok(str_contains($introMain, '<a class="btn btn-primary btn-lg" href="' . $path . '?start=1">Participate</a>'), 'and a Participate button that leads to the questions');
+    ok(strpos($introMain, '>Participate</a>') < strpos($introMain, 'This survey is anonymous') && strpos($introMain, 'in two lines') < strpos($introMain, '>Participate</a>'), 'the button comes right after the description, before the notes');
+    ok(!str_contains($introMain, '<form') && !str_contains($introMain, 'survey-page') && !str_contains($introMain, 'survey-steps'), 'but no questions and no page list');
+    ok(str_contains($introMain, 'This survey is anonymous'), 'the anonymity notice is there before anyone starts');
+    // Participate leads to the questions, which no longer carry the title or the description
+    $started = http_request('GET', $path . '?start=1', [], $anon);
+    $startedMain = (string) substr($started['body'], (int) strpos($started['body'], '<main'));
+    ok(str_contains($startedMain, '<form') && str_contains($startedMain, 'survey-steps') && str_contains($startedMain, '<h1 class="visually-hidden">Pages survey</h1>'), 'the questions');
+    ok(!str_contains($startedMain, 'A description that is shown') && !str_contains($startedMain, 'Participate') && !str_contains($startedMain, 'display-6'), 'without the description, the button or a visible title');
+    same(1, substr_count($started['body'], 'name="description" content="A description that is shown on the introduction'), 'the description still goes to search engines');
+    // a refused submission goes back to the questions, not to the introduction
+    $token = http_form_token($started['body']);
+    $r = http_request('POST', $path, ['_form' => $token, '_end' => '1', 'q' => [$questions[0] => 'a', $questions[1] => '', $questions[2] => 'c']], $anon);
+    same(422, $r['status'], 'the required question of page 2 is missing: refused');
+    ok(str_contains($r['body'], 'class="has-error"') && !str_contains($r['body'], 'Participate'), 'a refused submission shows the questions again, not the introduction');
+    // German page of the same survey: no German description, so the English one is shown (with the language notice)
+    $deIntro = http_request('GET', '/de' . substr($path, 3), [], $anon)['body'];
+    ok(str_contains($deIntro, 'Teilnehmen</a>') && str_contains($deIntro, 'A description that is shown'), 'the German button, and the description in the survey\'s own language');
+    // a description but no question: nothing to participate in
+    $noQuestions = Surveys::create('en', 'Empty survey', 'anonymous', true, $adminId);
+    Surveys::saveTranslation($noQuestions, 'en', 'Empty survey', 'There is a description');
+    Surveys::setStatus($noQuestions, 'open');
+    $empty = http_request('GET', '/en/survey/' . Surveys::find($noQuestions)['slug'], [], $anon)['body'];
+    ok(str_contains($empty, 'This survey has no questions yet.') && !str_contains($empty, 'Participate'), 'a survey without questions has no Participate button');
+
+    // the list of surveys: a survey with a description opens in place, with a Participate button that goes
+    // straight to the questions; one without is a plain link to its questions
+    $list = http_request('GET', '/en/surveys', [], $anon)['body'];
+    $listMain = (string) substr($list, (int) strpos($list, '<main'));
+    ok(str_contains($listMain, '<div class="survey-shell">') && strpos($listMain, 'survey-shell') < strpos($listMain, '<h1') && strpos($listMain, '<h1') < strpos($listMain, 'survey-list'), 'the list page uses the same centred column as the survey, heading and list inside it');
+    $slugOf = static fn (string $p): string => basename($p);
+    $withDescription = 'href="/en/survey/' . $slugOf($path) . '?start=1"';
+    ok(str_contains($list, $withDescription), 'the list has a Participate link for the survey with a description');
+    $open = (int) strrpos(substr($list, 0, (int) strpos($list, $withDescription)), '<details');
+    $item = (string) substr($list, $open, (int) strpos($list, '</details>', $open) - $open);
+    ok(str_contains($item, '<summary>') && str_contains($item, 'Pages survey') && str_contains($item, 'A description that is shown on the introduction<br />') && str_contains($item, 'class="btn btn-primary btn-sm" href="/en/survey/' . $slugOf($path) . '?start=1">Participate</a>'), 'its item has the title to click, the whole description and a small button');
+    ok(strpos($item, '</summary>') < strpos($item, '>Participate</a>') && strpos($item, 'in two lines') < strpos($item, '>Participate</a>'), 'the button is inside the expansion, below the description');
+    ok(!str_contains($item, ' open'), 'closed until it is clicked');
+    $rows = substr_count($list, '<details ');
+    ok($rows >= 2 && substr_count($list, '<details class="list-group-item survey-item" name="survey-list">') === $rows, 'all the rows share one name, so opening one closes the other');
+    $noDescLink = 'href="/en/survey/' . $slugOf($onePath) . '?start=1"';
+    $at = strpos($list, $noDescLink);
+    ok($at !== false, 'a survey without a description has a Participate button too');
+    $open = (int) strrpos(substr($list, 0, (int) $at), '<details');
+    $item = (string) substr($list, $open, (int) strpos($list, '</details>', $open) - $open);
+    ok(str_contains($item, 'Pages survey') && !str_contains($item, '<p>') && str_contains($item, '>Participate</a>'), 'its item has the title and the button, and no empty description');
+});
+
+// The introduction and the questions as one flow: each step follows the link the page above it actually offers.
+test('HTTP: from the introduction (and from the list of surveys) through the Participate link to the questions and the thank-you page', function (): void {
+    [, $adminId] = http_admin_session('flow-admin@example.org');
+    $make = static function (string $title, ?string $description, string $prompt) use ($adminId): array {
+        $id = Surveys::create('en', $title, 'anonymous', true, $adminId);
+        if ($description !== null) {
+            Surveys::saveTranslation($id, 'en', $title, $description);
+        }
+        $q = Questions::create($id, 1, false, 'text', SurveyPages::firstId($id));
+        Questions::savePrompt($q, 'en', $prompt);
+        Surveys::setStatus($id, 'open');
+        return [$id, '/en/survey/' . Surveys::find($id)['slug'], $q];
+    };
+    // the address a page offers behind its Participate button
+    $participate = static function (string $html): ?string {
+        $main = (string) substr($html, (int) strpos($html, '<main'), (int) strpos($html, '</main>') - (int) strpos($html, '<main'));
+        return preg_match('/<a class="btn btn-primary[^"]*" href="([^"]+)">Participate<\/a>/', $main, $m) === 1 ? html_entity_decode($m[1]) : null;
+    };
+    $anon = [];
+
+    foreach ([['With description', 'Why this survey exists'], ['Without description', null]] as $i => [$title, $description]) {
+        [$id, $path, $q] = $make('Flow ' . $title, $description, 'Flow question ' . $i);
+        // the plain address is the introduction: no questions yet
+        $intro = http_request('GET', $path, [], $anon);
+        same(200, $intro['status'], $title . ': the plain address answers');
+        ok(str_contains($intro['body'], 'Flow ' . $title) && !str_contains($intro['body'], '<textarea') && !str_contains($intro['body'], 'Flow question ' . $i), $title . ': it is the introduction, without the questions');
+        same($description === null ? false : true, str_contains($intro['body'], 'Why this survey exists'), $title . ': the description is shown if there is one');
+        // the link it offers leads to the questions
+        $href = $participate($intro['body']);
+        ok($href !== null, $title . ': the introduction offers a Participate link');
+        $form = http_request('GET', (string) $href, [], $anon);
+        same(200, $form['status'], $title . ': the link works');
+        ok(str_contains($form['body'], 'Flow question ' . $i) && str_contains($form['body'], '<textarea') && !str_contains($form['body'], 'Participate'), $title . ': it lands on the questions');
+        // and the questions can be answered: back to the plain address, then the thank-you page it points to
+        ok(preg_match('/<form method="post" action="([^"]+)"/', $form['body'], $fm) === 1 && html_entity_decode($fm[1]) === $path, $title . ': the form posts to the plain address');
+        $r = http_request('POST', html_entity_decode($fm[1]), ['_form' => http_form_token($form['body']), '_end' => '1', 'q' => [$q => 'Through the flow']], $anon);
+        same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], $title . ': the answer is accepted');
+        $thanks = http_request('GET', (string) http_location($r), [], $anon);
+        ok(str_contains($thanks['body'], 'Thank you'), $title . ': and the thank-you page follows');
+        same(1, Responses::count($id), $title . ': one response stored');
+    }
+
+    // the list of surveys: the Participate link of each row leads to that survey's own questions
+    [, $pathA] = $make('List A', 'About A', 'Question of A');
+    [, $pathB] = $make('List B', null, 'Question of B');
+    $list = http_request('GET', '/en/surveys', [], $anon)['body'];
+    foreach ([['List A', 'Question of A', 'Question of B'], ['List B', 'Question of B', 'Question of A']] as [$title, $mine, $other]) {
+        preg_match_all('/<details .*?<\/details>/s', $list, $rows);
+        $mine_rows = array_values(array_filter($rows[0], static fn (string $r): bool => preg_match('/survey-item-title">\s*' . preg_quote($title, '/') . '\s*</', $r) === 1));
+        same(1, count($mine_rows), $title . ': exactly one row in the list');
+        $row = $mine_rows[0] ?? '';
+        ok(preg_match('/<a class="btn btn-primary btn-sm" href="([^"]+)">Participate<\/a>/', $row, $m) === 1, $title . ': its row has a Participate link');
+        $page = http_request('GET', html_entity_decode($m[1]), [], $anon);
+        same(200, $page['status'], $title . ': the link from the list works');
+        ok(str_contains($page['body'], $mine) && !str_contains($page['body'], $other) && str_contains($page['body'], '<textarea'), $title . ': it lands on that survey\'s questions, not the introduction');
+    }
+});
+
+test('HTTP: an invited-only survey: signing in leads to the introduction, the questions and the thank-you page; others never see the introduction', function (): void {
+    [, $adminId] = http_admin_session('inv-flow-admin@example.org');
+    $id = Surveys::create('en', 'Invited flow', 'identified', false, $adminId);
+    Surveys::saveTranslation($id, 'en', 'Invited flow', 'Only for the invited');
+    $q = Questions::create($id, 1, false, 'text', SurveyPages::firstId($id));
+    Questions::savePrompt($q, 'en', 'Invited question');
+    Surveys::setAccess($id, 'identified', false, true);
+    Surveys::setStatus($id, 'open');
+    $path = '/en/survey/' . Surveys::find($id)['slug'];
+    $invited = http_person('inv-flow-in@example.org', false);
+    $outsider = http_person('inv-flow-out@example.org', false);
+    SurveyInvitations::add($id, $invited, $adminId);
+
+    // not signed in: to the sign-in page, which returns to the plain address
+    $anon = [];
+    $r = http_request('GET', $path, [], $anon);
+    same(302, $r['status'], 'not signed in: sent to sign in');
+    ok(str_contains((string) http_location($r), 'next=' . rawurlencode($path)), 'with the plain address to come back to');
+
+    // signed in but not invited: refused, and neither the introduction nor the questions are shown
+    $jarOut = [];
+    http_login($jarOut, 'inv-flow-out@example.org');
+    foreach ([$path, $path . '?start=1'] as $p) {
+        $r = http_request('GET', $p, [], $jarOut);
+        ok($r['status'] === 403 && !str_contains($r['body'], 'Participate') && !str_contains($r['body'], 'Only for the invited') && !str_contains($r['body'], 'Invited question'), 'not invited: ' . $p . ' is refused, with nothing of the survey');
+    }
+
+    // invited, after signing in: introduction, then the questions through its link, then the answer
+    $jar = [];
+    http_login($jar, 'inv-flow-in@example.org');
+    $intro = http_request('GET', $path, [], $jar);
+    same(200, $intro['status'], 'invited: the plain address answers');
+    ok(str_contains($intro['body'], 'Only for the invited') && !str_contains($intro['body'], '<textarea'), 'it is the introduction');
+    $main = (string) substr($intro['body'], (int) strpos($intro['body'], '<main'));
+    ok(preg_match('/<a class="btn btn-primary btn-lg" href="([^"]+)">Participate<\/a>/', $main, $m) === 1, 'with a Participate link');
+    $form = http_request('GET', html_entity_decode($m[1]), [], $jar);
+    ok($form['status'] === 200 && str_contains($form['body'], 'Invited question') && str_contains($form['body'], '<textarea'), 'the link leads to the questions');
+    $r = http_request('POST', $path, ['_csrf' => http_csrf($form['body']), '_end' => '1', 'q' => [$q => 'Invited answer']], $jar);
+    same([303, $path . '?thanks=1'], [$r['status'], http_location($r)], 'the answer is accepted');
+    ok(str_contains(http_request('GET', (string) http_location($r), [], $jar)['body'], 'Thank you'), 'and the thank-you page follows');
+    same($invited, (int) db()->query('SELECT member_id FROM responses WHERE survey_id = ' . $id)->fetchColumn(), 'stored for the invited member');
+
+    // answered: the plain address says so, instead of the introduction
+    $again = http_request('GET', $path, [], $jar);
+    ok(str_contains($again['body'], 'Already answered') && !str_contains($again['body'], 'Participate'), 'afterwards: the neutral message, no introduction');
 });
 
 if (is_resource($GLOBALS['ss_http']['process'])) {
