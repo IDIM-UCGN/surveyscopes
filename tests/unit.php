@@ -967,28 +967,41 @@ test('app.css: every colour comes from a token; each scheme redefines each colou
     same([], $literals[0], 'no hex or rgb() literal outside the palette blocks');
     $hex = static fn (string $block, string $token): ?string => preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(#[0-9a-fA-F]{6})/', $block, $x) === 1 ? strtolower($x[1]) : null;
     $triplet = static fn (string $block, string $token): ?string => preg_match('/--ss-' . preg_quote($token, '/') . ':\s*(\d+),\s*(\d+),\s*(\d+)/', $block, $x) === 1 ? sprintf('#%02x%02x%02x', $x[1], $x[2], $x[3]) : null;
-    $tokens = ['green', 'green-dark', 'green-soft', 'green-wash', 'green-rgb', 'green-dark-rgb', 'ink', 'ink-soft', 'ink-rgb', 'muted', 'faint', 'ground', 'border'];
+    $tokens = ['accent', 'accent-dark', 'accent-soft', 'accent-wash', 'accent-rgb', 'accent-dark-rgb', 'ink', 'ink-soft', 'ink-rgb', 'muted', 'faint', 'ground', 'border'];
     foreach ($tokens as $token) {
         ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $root) === 1, '--ss-' . $token . ' exists in the base palette');
     }
-    same($hex($root, 'green'), $triplet($root, 'green-rgb'), 'green: base hex = base triplet');
-    same($hex($root, 'green-dark'), $triplet($root, 'green-dark-rgb'), 'green dark: hex = triplet');
-    $accents = [$hex($root, 'green')];
+    same($hex($root, 'accent'), $triplet($root, 'accent-rgb'), 'accent: base hex = base triplet');
+    same($hex($root, 'accent-dark'), $triplet($root, 'accent-dark-rgb'), 'accent dark: hex = triplet');
+    $accents = [$hex($root, 'accent')];
     foreach ($blocks as $scheme => $block) {
         foreach ($tokens as $token) {
             ok(preg_match('/--ss-' . preg_quote($token, '/') . ':/', $block) === 1, '--ss-' . $token . ' is redefined for ' . $scheme);
         }
-        same($hex($block, 'green'), $triplet($block, 'green-rgb'), $scheme . ': accent hex = its triplet');
-        same($hex($block, 'green-dark'), $triplet($block, 'green-dark-rgb'), $scheme . ': dark hex = its triplet');
-        same(strtolower(SS_SCHEME_THEME_COLOR[$scheme]), $hex($block, 'green-dark'), $scheme . ': browser toolbar colour = the dark accent');
+        same($hex($block, 'accent'), $triplet($block, 'accent-rgb'), $scheme . ': accent hex = its triplet');
+        same($hex($block, 'accent-dark'), $triplet($block, 'accent-dark-rgb'), $scheme . ': dark hex = its triplet');
+        same(strtolower(SS_SCHEME_THEME_COLOR[$scheme]), $hex($block, 'accent-dark'), $scheme . ': browser toolbar colour = the dark accent');
         ok(is_file(dirname(__DIR__) . '/assets/img/logo-' . $scheme . '.svg'), $scheme . ': has a logo');
-        $accents[] = $hex($block, 'green');
+        $accents[] = $hex($block, 'accent');
     }
     same(count(SS_COLOR_SCHEMES), count(array_unique($accents)), 'every scheme has its own accent');
     same(10, count(SS_COLOR_SCHEMES), 'ten schemes');
     // Bootstrap's own triplets follow the tokens instead of being copied
-    ok(preg_match('/--bs-primary-rgb:\s*var\(--ss-green-rgb\)/', $root) === 1 && preg_match('/--bs-link-color-rgb:\s*var\(--ss-green-dark-rgb\)/', $root) === 1, 'Bootstrap primary and link triplets come from the tokens');
-    ok(preg_match('/--bs-btn-focus-shadow-rgb:\s*var\(--ss-green-rgb\)/', $css) === 1, 'and the button focus shadow');
+    ok(preg_match('/--bs-primary-rgb:\s*var\(--ss-accent-rgb\)/', $root) === 1 && preg_match('/--bs-link-color-rgb:\s*var\(--ss-accent-dark-rgb\)/', $root) === 1, 'Bootstrap primary and link triplets come from the tokens');
+    ok(preg_match('/--bs-btn-focus-shadow-rgb:\s*var\(--ss-accent-rgb\)/', $css) === 1, 'and the button focus shadow');
+    // the accent was once called "green" in every scheme: no trace of that name may be left
+    same(0, preg_match_all('/--ss-green/', $css), 'no --ss-green variable left');
+    // every token the file uses is defined in the base block (a typo would silently drop the declaration)
+    preg_match_all('/var\((--ss-[a-z0-9-]+)\)/', $css, $used);
+    foreach (array_unique($used[1]) as $name) {
+        ok(preg_match('/^\s*' . preg_quote($name, '/') . ':/m', $root) === 1, $name . ' is defined in :root');
+    }
+    foreach (['space-1', 'space-2', 'space-3', 'space-4', 'space-5', 'space-6', 'text-xs', 'text-sm', 'text-md', 'text-lg', 'text-xl', 'text-2xl', 'text-display', 'weight-normal', 'weight-medium', 'weight-semibold', 'weight-bold', 'radius-sm', 'radius-md', 'radius-pill'] as $token) {
+        ok(preg_match('/^\s*--ss-' . preg_quote($token, '/') . ':/m', $root) === 1, '--ss-' . $token . ' exists in the scale');
+        foreach ($blocks as $scheme => $block) {
+            ok(!str_contains($block, '--ss-' . $token . ':'), 'a scheme does not redefine the scale: ' . $scheme . ' ' . $token);
+        }
+    }
 });
 
 test('admin search destinations: a hand-kept list, so every entry must still lead somewhere and have its words in both languages', function (): void {
