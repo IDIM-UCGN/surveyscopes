@@ -162,6 +162,28 @@ final class Questions
      * is always saved; a changed required flag is refused (AnswersLockedException) once the question
      * has answers. Saving the current flag again is not a change.
      */
+    /**
+     * Only the required flag (the editor's one-question form); same rules as update(): a changed flag
+     * is refused with AnswersLockedException once the question has answers. False if the question
+     * is not in the survey.
+     */
+    public static function setRequired(int $id, int $surveyId, bool $required): bool
+    {
+        return (bool) self::withSurveyLock($id, static function () use ($id, $surveyId, $required): bool {
+            $stmt = db()->prepare('SELECT required FROM questions WHERE id = ? AND survey_id = ?');
+            $stmt->execute([$id, $surveyId]);
+            $current = $stmt->fetchColumn();
+            if ($current === false) {
+                return false;
+            }
+            if (((int) $current === 1) !== $required) {
+                self::assertUnanswered($id);
+                db()->prepare('UPDATE questions SET required = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
+                    ->execute([$required ? 1 : 0, db_now(), $id, $surveyId]);
+            }
+            return true;
+        });
+    }
     public static function update(int $id, int $surveyId, int $position, bool $required): bool
     {
         return (bool) self::withSurveyLock($id, static function () use ($id, $surveyId, $position, $required): bool {
@@ -223,16 +245,75 @@ final class Questions
      */
     public static function delete(int $id, int $surveyId): bool
     {
-        try {
-            $stmt = db()->prepare('DELETE FROM questions WHERE id = ? AND survey_id = ?
-                AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.question_id = questions.id)');
-            $stmt->execute([$id, $surveyId]);
-            return $stmt->rowCount() === 1;
-        } catch (PDOException $e) {
-            if ((int) ($e->errorInfo[1] ?? 0) === 1451) { // an answer arrived meanwhile: the foreign key refuses
+        return SurveyPages::locked($surveyId, static function () use ($id, $surveyId): bool {
+            try {
+                $stmt = db()->prepare('DELETE FROM questions WHERE id = ? AND survey_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.question_id = questions.id)');
+                $stmt->execute([$id, $surveyId]);
+                $deleted = $stmt->rowCount() === 1;
+            } catch (PDOException $e) {
+                if ((int) ($e->errorInfo[1] ?? 0) === 1451) { // an answer arrived meanwhile: the foreign key refuses
+                    return false;
+                }
+                throw $e;
+            }
+            if ($deleted) {
+                SurveyPages::dropEmpty($surveyId); // a page whose last question went has no reason to exist
+            }
+            return $deleted;
+        }) === true;
+    }
+
+    /**
+     * Move a question to the place $index (1 = first, counted over the whole survey, clamped). It joins
+     * the page of the question now in front of it (the first page when it becomes the first
+     * question); a page it leaves empty is removed. This is how a question changes page, besides
+     * the page breaks. Only page and position are written: it is not a change to what an answer
+     * means, so it is allowed for a question with answers and does not go through the lock guard.
+     * False if the question is not in the survey.
+     */
+    public static function moveTo(int $surveyId, int $questionId, int $index): bool
+    {
+        return SurveyPages::locked($surveyId, static function () use ($surveyId, $questionId, $index): bool {
+            $layout = SurveyPages::layout($surveyId);
+            $flat = [];
+            $pageOf = [];
+            foreach ($layout as $page) {
+                foreach ($page['questions'] as $id) {
+                    $flat[] = $id;
+                    $pageOf[$id] = $page['id'];
+                }
+            }
+            $from = array_search($questionId, $flat, true);
+            if ($from === false) {
                 return false;
             }
-            throw $e;
-        }
+            $to = max(1, min(count($flat), $index)) - 1;
+            if ($to === $from) {
+                return true;
+            }
+            array_splice($flat, $from, 1);
+            array_splice($flat, $to, 0, [$questionId]);
+            $newPage = $to > 0 ? $pageOf[$flat[$to - 1]] : $pageOf[$flat[1]];
+            foreach ($layout as $i => $page) {
+                $layout[$i]['questions'] = array_values(array_filter(
+                    $flat,
+                    static fn (int $id): bool => ($id === $questionId ? $newPage : $pageOf[$id]) === $page['id'],
+                ));
+            }
+            SurveyPages::apply($surveyId, $layout);
+            SurveyPages::dropEmpty($surveyId);
+            return true;
+        }) === true;
+    }
+
+    /** Move a question one place up ($delta -1) or down (+1) in the order of the whole survey; see moveTo(). */
+    public static function moveBy(int $surveyId, int $questionId, int $delta): bool
+    {
+        return SurveyPages::locked($surveyId, static function () use ($surveyId, $questionId, $delta): bool {
+            $flat = array_merge([], ...array_column(SurveyPages::layout($surveyId), 'questions'));
+            $at = array_search($questionId, $flat, true);
+            return $at !== false && self::moveTo($surveyId, $questionId, $at + 1 + $delta);
+        }) === true;
     }
 }

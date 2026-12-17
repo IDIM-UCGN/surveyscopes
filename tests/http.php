@@ -1458,21 +1458,13 @@ function http_survey_post(array &$jar, int $id, array $form, string $query = '')
 /** True if the response of http_survey_post was a success message. */
 function http_survey_ok(array $r): bool
 {
-    return $r['status'] === 303 && in_array($r['alert'], ['The changes have been saved.', 'The question has been deleted.'], true);
+    return $r['status'] === 303 && in_array($r['alert'], ['The changes have been saved.', 'The question has been deleted.', 'The question has been moved.', 'The page break has been added. You can name the new page below.', 'The page break has been removed; the questions joined the page above.'], true);
 }
 
-/** Add a text question through the edit page. */
+/** Add a text question at the end of the survey through the edit page. */
 function http_survey_question(array &$jar, int $id, string $prompt, bool $required): void
 {
-    $form = ['action' => 'save_questions', 'page_id' => (string) SurveyPages::firstId($id), '_end' => '1', 'new_prompt' => $prompt, 'new_position' => '', 'new_required' => $required ? '1' : ''];
-    foreach (Questions::listForSurvey($id) as $q) { // the form always carries the existing questions
-        $form['q_position'][$q['id']] = (string) $q['position'];
-        $form['q_prompt'][$q['id']] = (string) ($q['prompts']['en'] ?? '');
-        if ($q['required']) {
-            $form['q_required'][$q['id']] = '1';
-        }
-    }
-    $r = http_survey_post($jar, $id, $form);
+    $r = http_survey_post($jar, $id, ['action' => 'add_question', 'new_prompt' => $prompt, 'new_type' => 'text', 'new_required' => $required ? '1' : '', '_end' => '1']);
     if (!http_survey_ok($r)) {
         throw new RuntimeException('adding a question failed: ' . $r['status'] . ' ' . (string) $r['alert']);
     }
@@ -1537,7 +1529,7 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     same(302, http_request('GET', '/en/admin/survey-edit', [], $jar)['status'], 'no id: back to the list');
     same(404, http_request('GET', '/en/admin/survey-edit?id=999999', [], $jar)['status'], 'unknown id: 404');
 
-    foreach (['save_settings' => ['status' => 'open'], 'save_translation' => ['title' => 'T'], 'save_questions' => ['new_prompt' => 'Q?'],
+    foreach (['save_settings' => ['status' => 'open'], 'save_translation' => ['title' => 'T'], 'add_question' => ['new_prompt' => 'Q?'],
         'delete_question' => ['question_id' => '1']] as $action => $extra) {
         $r = http_request('POST', $path, ['action' => $action] + $extra, $jar);
         same(400, $r['status'], 'no CSRF token: ' . $action);
@@ -1561,18 +1553,24 @@ test('HTTP: survey edit: CSRF on every POST, translations, questions, status rul
     $q2 = (int) $qs[1]['id'];
     ok($qs[0]['position'] < $qs[1]['position'], 'positions run on');
 
-    // reorder, translate, flip required
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) SurveyPages::firstId($id), '_end' => '1', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_required' => [$q2 => '1'], 'q_prompt' => [$q1 => 'What do you think?', $q2 => 'Anything else?']]);
-    ok(http_survey_ok($r), 'saved with PRG');
+    // reorder, flip required, translate: each one is a request of its own
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'move_up:' . $q2]);
+    ok(http_survey_ok($r), 'moved up with PRG');
     $qs = Questions::listForSurvey($id);
     same([$q2, $q1], [(int) $qs[0]['id'], (int) $qs[1]['id']], 'new order');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q2, 'q_prompt' => 'Anything else?', 'q_required' => '1', '_end' => '1'])), 'required switched on');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q1, 'q_prompt' => 'What do you think?', '_end' => '1'])), 'and off');
+    $qs = Questions::listForSurvey($id);
     same([1, 0], [(int) $qs[0]['required'], (int) $qs[1]['required']], 'required flipped');
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) SurveyPages::firstId($id), '_end' => '1', 'q_position' => [$q1 => 'abc', $q2 => '1'], 'q_prompt' => [$q1 => 'X', $q2 => 'Y']]);
-    ok(!http_survey_ok($r), 'a bad position is refused');
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q1, 'q_prompt' => '', '_end' => '1']);
+    ok(!http_survey_ok($r), 'an empty prompt in the default language is refused');
     same('What do you think?', Questions::listForSurvey($id)[1]['prompts']['en'] ?? null, 'and nothing changed');
+    $r = http_survey_post($jar, $id, ['action' => 'move_question', 'question_id' => (string) $q1, 'to' => 'abc']);
+    ok(!http_survey_ok($r), 'a bad place is refused');
 
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) SurveyPages::firstId($id), '_end' => '1', 'q_position' => [$q1 => '5', $q2 => '1'], 'q_prompt' => [$q1 => 'Was denkst du?', $q2 => 'Sonst noch etwas?']], '&locale=de');
-    ok(http_survey_ok($r), 'German question texts saved');
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q1, 'q_prompt' => 'Was denkst du?', '_end' => '1'], '&locale=de');
+    ok(http_survey_ok($r), 'a German question text saved');
+    http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q2, 'q_prompt' => 'Sonst noch etwas?', 'q_required' => '1', '_end' => '1'], '&locale=de');
     same('Was denkst du?', Questions::listForSurvey($id)[1]['prompts']['de'] ?? null, 'stored per locale');
     $r = http_survey_post($jar, $id, ['action' => 'save_translation', 'title' => 'Bearbeite mich', 'description' => 'Kurz.'], '&locale=de');
     ok(http_survey_ok($r), 'German title saved');
@@ -1782,9 +1780,9 @@ test('HTTP: truncated form posts (no _end) are refused: admin questions form and
     $adminPath = '/en/admin/survey-edit?id=' . $id;
     $form = 'http_form_slice';
     // admin form: the sentinel is the last field, and a post without it changes nothing
-    ok(http_sentinel_is_last($form(http_request('GET', $adminPath, [], $jar)['body'], 'id="questions-form"')), 'admin questions form: _end is the last field');
+    ok(http_sentinel_is_last($form(http_request('GET', $adminPath . '&edit=' . $q1, [], $jar)['body'], 'id="question-form-' . $q1 . '"')), 'admin question form: _end is the last field');
     $snapshot = json_encode(Questions::listForSurvey($id));
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) SurveyPages::firstId($id), 'q_position' => [$q1 => '9', $q2 => '8'], 'q_required' => [$q1 => '1', $q2 => '1'], 'q_prompt' => [$q1 => 'Changed', $q2 => '']]);
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q1, 'q_prompt' => 'Changed', 'q_required' => '1']);
     same(303, $r['status'], 'admin: a post without _end is answered with the usual redirect');
     ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'admin: and says nothing was saved');
     same($snapshot, json_encode(Questions::listForSurvey($id)), 'admin: positions, prompts and flags are unchanged');
@@ -1826,12 +1824,12 @@ test('HTTP: truncated form posts (no _end) are refused: admin questions form and
         Questions::savePrompt(Questions::create($id, 100 + $i, false), 'en', 'Extra ' . $i);
     }
     $fields = 'http_form_fields';
-    $adminFields = $fields($form(http_request('GET', $adminPath, [], $jar)['body'], 'id="questions-form"'));
+    $adminFields = $fields($form(http_request('GET', $adminPath . '&edit=' . $q1, [], $jar)['body'], 'id="question-form-' . $q1 . '"'));
     $publicFields = $fields($form(http_request('GET', $path, [], $anon)['body'], '<form method="post"'));
-    ok(count($adminFields) > 10 && count($publicFields) > 10, 'the rendered forms are longer than the limit of the second server');
+    ok(count($adminFields) >= 4 && count($publicFields) > 10, 'the rendered forms are longer than the limit of the second server');
     $snapshot = json_encode(Questions::listForSurvey($id));
     $port = http_free_port();
-    $process = http_start($port, ['max_input_vars' => '10', 'display_errors' => '0']);
+    $process = http_start($port, ['max_input_vars' => '3', 'display_errors' => '0']);
     $normal = $GLOBALS['ss_http']['port'];
     $GLOBALS['ss_http']['port'] = $port;
     try {
@@ -2074,16 +2072,17 @@ test('HTTP: required fields carry the asterisk and a legend, exactly where the s
     $survey = http_survey_create($jar, 'Stars survey', 'anonymous', true);
     $id = (int) $survey['id'];
     http_survey_question($jar, $id, 'First question', false);
-    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
-    // default language: title and the existing prompts are required (plus one legend in each of the two forms)
-    $editSettings = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
-    // the questions tab has the prompt column and its legend, the settings tab the title and its legend
-    same([2, 2], [$marked($edit), $marked($editSettings)], 'survey-edit, default language: prompt column + legend, title + legend');
-    ok(str_contains($edit, 'aria-required="true"'), 'the prompt inputs say so to screen readers');
-    $de = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body'];
-    $deSettings = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings&locale=de', [], $jar)['body'];
-    same([0, 0], [$marked($de), $marked($deSettings)], 'another language: nothing is required, so no mark and no legend');
-    ok(!$legend($de) && !str_contains($de, 'aria-required'), 'and no legend');
+    $q1 = (int) Questions::listForSurvey($id)[0]['id'];
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
+    same(1 + 1, $marked($edit), 'survey-edit settings, default language: the title and its legend');
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&edit=' . $q1, [], $jar)['body'];
+    same(1 + 1, $marked($edit), 'survey-edit questions, default language: the prompt of the open question and its legend');
+    ok(str_contains($edit, 'aria-required="true"'), 'the prompt input says so to screen readers');
+    foreach (['&tab=settings&locale=de', '&edit=' . $q1 . '&locale=de'] as $query) {
+        $de = http_request('GET', '/en/admin/survey-edit?id=' . $id . $query, [], $jar)['body'];
+        same(0, $marked($de), 'another language: nothing is required, so no mark and no legend (' . $query . ')');
+        ok(!$legend($de) && !str_contains($de, 'aria-required'), 'and no legend');
+    }
 });
 
 test('HTTP: the "Status" row is gone from the account overview; the language chooser is in both footers', function (): void {
@@ -2284,29 +2283,16 @@ foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_
     db()->exec('DELETE FROM ' . $table);
 }
 @unlink($setupToken);
-/** Add a question to one page through the page form (it carries the page's existing questions, like the browser does); returns the response. */
-function http_page_question(array &$jar, int $id, int $pageId, string $prompt, string $type, bool $required = false): array
-{
-    $form = ['action' => 'save_questions', 'page_id' => (string) $pageId, '_end' => '1', 'new_prompt' => $prompt, 'new_type' => $type, 'new_position' => '', 'new_required' => $required ? '1' : ''];
-    foreach (Questions::listForSurvey($id, $pageId) as $q) {
-        $form['q_position'][$q['id']] = (string) $q['position'];
-        $form['q_prompt'][$q['id']] = (string) ($q['prompts']['en'] ?? '');
-        if ($q['required']) {
-            $form['q_required'][$q['id']] = '1';
-        }
-    }
-    return http_survey_post($jar, $id, $form);
-}
-
-/** Add an option through the options form (it carries the question's existing options, like the browser does); returns the response. */
+/** Add an option to a choice question through the "add option" form; returns the response. */
 function http_option_add(array &$jar, int $id, int $questionId, string $label, string $key = '', string $query = ''): array
 {
-    $form = ['action' => 'save_options', 'question_id' => (string) $questionId, '_end' => '1', 'new_label' => $label, 'new_key' => $key, 'new_position' => ''];
-    foreach (QuestionOptions::listForQuestion($questionId) as $option) {
-        $form['o_position'][$option['id']] = (string) $option['position'];
-        $form['o_label'][$option['id']] = (string) ($option['labels']['en'] ?? '');
-    }
-    return http_survey_post($jar, $id, $form, $query);
+    return http_survey_post($jar, $id, ['action' => 'add_option', 'question_id' => (string) $questionId, '_end' => '1', 'new_label' => $label, 'new_key' => $key, 'new_position' => ''], $query);
+}
+
+/** Add a question at the end of the survey (the last page); returns the response. */
+function http_page_question(array &$jar, int $id, int $pageId, string $prompt, string $type, bool $required = false): array
+{
+    return http_survey_post($jar, $id, ['action' => 'add_question', 'new_prompt' => $prompt, 'new_type' => $type, 'new_required' => $required ? '1' : '', '_end' => '1']);
 }
 
 test('HTTP: pages, question types and options: admin editing page by page, and the public form for every type', function (): void {
@@ -2314,67 +2300,79 @@ test('HTTP: pages, question types and options: admin editing page by page, and t
     $survey = http_survey_create($jar, 'Types', 'anonymous', false);
     $id = (int) $survey['id'];
     $path = '/en/admin/survey-edit?id=' . $id;
-    $p1 = SurveyPages::firstId($id);
     $said = static fn (array $r, string $text): bool => $r['status'] === 303 && $r['alert'] === $text;
+    $add = static fn (string $prompt, string $type, bool $req = false): array => http_page_question($jar, $id, 0, $prompt, $type, $req);
 
-    // pages
     $page = http_request('GET', $path, [], $jar)['body'];
-    ok(str_contains($page, 'id="page-form"') && str_contains($page, 'id="add-page-form"') && str_contains($page, 'name="page_id" value="' . $p1 . '"'), 'the page form, and the one for a new page');
-    ok(!str_contains($page, 'value="delete_page"'), 'the only page has no delete button');
-    $r = http_survey_post($jar, $id, ['action' => 'add_page', 'new_page_title' => 'About you', 'new_page_position' => '']);
-    ok($said($r, 'The page has been added.'), 'a page is added');
-    $pages = SurveyPages::listForSurvey($id);
-    same(2, count($pages), 'two pages');
-    $p2 = $pages[1]['id'];
-    same(['en' => 'About you'], $pages[1]['titles'], 'with its title');
-    ok(str_contains((string) http_location($r), '&page=' . $p2), 'the redirect goes to the new page');
-    $r = http_survey_post($jar, $id, ['action' => 'add_page', 'new_page_title' => "bad\xff", 'new_page_position' => '']);
-    ok(!$said($r, 'The page has been added.'), 'an invalid title is refused');
-    $r = http_survey_post($jar, $id, ['action' => 'add_page', 'new_page_title' => 'x', 'new_page_position' => 'abc']);
-    ok(!$said($r, 'The page has been added.'), 'so is a bad position');
-    same(2, count(SurveyPages::listForSurvey($id)), 'no page was added by those');
-    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p2, 'page_position' => '2', 'page_title' => 'About you', 'page_intro' => "Two lines\nof introduction"]);
-    ok(http_survey_ok($r), 'page title and intro saved');
-    same(['en' => "Two lines\nof introduction"], SurveyPages::find($p2, $id)['intros'], 'the intro');
-    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p2, 'page_position' => '2', 'page_title' => '', 'page_intro' => 'no title']);
-    ok(!http_survey_ok($r), 'an intro needs a title');
-    same('About you', SurveyPages::find($p2, $id)['titles']['en'], 'and nothing changed');
-    $nav = http_request('GET', $path . '&page=' . $p2, [], $jar)['body'];
-    ok(str_contains($nav, 'About you') && str_contains($nav, 'aria-current="page"'), 'the page navigation marks the current page');
-    same(200, http_request('GET', $path . '&page=999999', [], $jar)['status'], 'an unknown page falls back to the first');
-    same(200, http_request('GET', $path . '&page=abc&question=zz', [], $jar)['status'], 'so do rubbish parameters');
+    ok(str_contains($page, 'id="actions"') && str_contains($page, 'id="add-question-form"') && !str_contains($page, 'name="act" value="break_remove:'), 'the actions form and the add-question form; a survey with one page has no break to remove');
+    ok(str_contains(http_request('GET', $path . '&tab=settings', [], $jar)['body'], 'id="survey-status"'), 'the survey settings are on the settings tab');
+    ok(!str_contains($page, 'id="survey-status"'), 'and not on the questions tab');
 
-    // questions of every type, one page at a time
-    $r = http_page_question($jar, $id, $p1, 'Your name', 'text', true);
-    ok(http_survey_ok($r), 'a text question on the first page');
+    // questions of every type, each added at the end
+    ok(http_survey_ok($add('Your name', 'text', true)), 'a text question');
     foreach ([['Your e-mail', 'email', true], ['Your age', 'integer', false], ['Do you agree?', 'single_choice', true], ['Which colours?', 'multiselect', false]] as [$prompt, $type, $req]) {
-        $r = http_page_question($jar, $id, $p2, $prompt, $type, $req);
+        $r = $add($prompt, $type, $req);
         ok(http_survey_ok($r) || $said($r, 'Saved. Add the options of the new question below.'), 'added: ' . $type);
         if (in_array($type, Questions::CHOICE_TYPES, true)) {
-            ok(preg_match('/&page=' . $p2 . '&question=\d+$/', (string) http_location($r)) === 1, 'a choice question: the redirect opens its options');
+            ok(preg_match('/&edit=(\d+)#q-\1$/', (string) http_location($r)) === 1, 'a choice question: the redirect opens its options');
         }
     }
-    $p1q = Questions::listForSurvey($id, $p1);
-    $p2q = Questions::listForSurvey($id, $p2);
-    same(['text'], array_column($p1q, 'type'), 'page one has the text question');
-    same(['email', 'integer', 'single_choice', 'multiselect'], array_column($p2q, 'type'), 'page two has the others, in order');
-    [$qEmail, $qInt, $qSingle, $qMulti] = array_column($p2q, 'id');
-    $qText = $p1q[0]['id'];
-    $r = http_page_question($jar, $id, $p1, 'Bogus', 'checkbox');
+    [$qText, $qEmail, $qInt, $qSingle, $qMulti] = array_column(Questions::listForSurvey($id), 'id');
+    same(['text', 'email', 'integer', 'single_choice', 'multiselect'], array_column(Questions::listForSurvey($id), 'type'), 'five questions in order of adding');
+    same(1, count(SurveyPages::listForSurvey($id)), 'all on the one page');
+    $r = $add('Bogus', 'checkbox');
     ok($said($r, 'Unknown question type.'), 'an unknown type is refused');
-    same(1, count(Questions::listForSurvey($id, $p1)), 'and nothing was created');
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => '999999', '_end' => '1', 'new_prompt' => 'Lost', 'new_type' => 'text', 'new_position' => '']);
-    ok($said($r, 'Unknown action.'), 'a page that is not the survey\'s: refused');
+    same(5, Questions::count($id), 'and nothing was created');
 
-    // the form of one page only changes that page
-    $before = json_encode(Questions::listForSurvey($id, $p2));
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) $p1, '_end' => '1', 'q_position' => [$qText => '1', $qEmail => '1'], 'q_required' => [$qText => '1'], 'q_prompt' => [$qText => 'Your full name', $qEmail => 'HIJACKED'], 'new_prompt' => '', 'new_position' => '']);
-    ok(http_survey_ok($r), 'page one saved');
-    same('Your full name', Questions::find($qText, $id)['prompts']['en'], 'its question changed');
-    same($before, json_encode(Questions::listForSurvey($id, $p2)), 'the questions of page two did not');
+    // a page break after the first question: the other four start page two
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_after:' . $qText]);
+    ok($said($r, 'The page break has been added. You can name the new page below.'), 'a page break is added');
+    $pages = SurveyPages::listForSurvey($id);
+    same(2, count($pages), 'two pages');
+    [$p1, $p2] = array_column($pages, 'id');
+    same([$qText], array_column(Questions::listForSurvey($id, $p1), 'id'), 'page one has the first question');
+    same([$qEmail, $qInt, $qSingle, $qMulti], array_column(Questions::listForSurvey($id, $p2), 'id'), 'page two has the others, in order');
+    ok(str_contains((string) http_location($r), '&edit_page=' . $p2), 'the redirect opens the title form of the new page');
+    $html = http_request('GET', $path . '&edit_page=' . $p2, [], $jar)['body'];
+    ok(preg_match('/<details[^>]*\bopen\b/', $html) === 1 && str_contains($html, 'name="act" value="break_remove:' . $p2 . '"'), 'its title form is open and it has a remove-break button');
+    $buttons = preg_match_all('/<button[^>]*name="act"/', $html);
+    ok($buttons > 0 && $buttons === preg_match_all('/<button[^>]*form="actions"[^>]*name="act"/', $html), 'every list button (' . $buttons . ') belongs to the one small actions form');
+    same(1, substr_count($html, 'id="actions"'), 'which exists once');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_after:' . $qMulti]);
+    ok($said($r, 'A page break needs a question after it on the same page.'), 'no break after the last question of a page');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_after:999999']);
+    ok(!http_survey_ok($r), 'nor after a question that does not exist');
+    same(2, count(SurveyPages::listForSurvey($id)), 'no page was added by those');
+
+    // the title and intro of a page: inline, one page per request
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p2, 'page_title' => 'About you', 'page_intro' => "Two lines\nof introduction", '_end' => '1']);
+    ok(http_survey_ok($r), 'page title and intro saved');
+    same(['en' => 'About you'], SurveyPages::find($p2, $id)['titles'], 'the title');
+    same(['en' => "Two lines\nof introduction"], SurveyPages::find($p2, $id)['intros'], 'the intro');
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p2, 'page_title' => '', 'page_intro' => 'no title', '_end' => '1']);
+    ok(!http_survey_ok($r), 'an intro needs a title');
+    same('About you', SurveyPages::find($p2, $id)['titles']['en'], 'and nothing changed');
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p2, 'page_title' => 'x', 'page_intro' => '']);
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the page form has the _end guard');
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => '999999', 'page_title' => 'x', 'page_intro' => '', '_end' => '1']);
+    ok($said($r, 'Unknown action.'), 'a page that is not the survey\'s: refused');
+    $nav = http_request('GET', $path, [], $jar)['body'];
+    ok(str_contains($nav, 'About you') && str_contains($nav, 'Page 1'), 'the list shows the pages');
+    same(200, http_request('GET', $path . '&edit=999999&edit_page=abc&tab=zz', [], $jar)['status'], 'rubbish parameters are ignored');
+
+    // one action changes one thing
+    $before = json_encode(Questions::listForSurvey($id));
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $qText, 'q_prompt' => 'Your full name', 'q_required' => '1', '_end' => '1']);
+    ok(http_survey_ok($r), 'one question saved');
+    same('Your full name', Questions::find($qText, $id)['prompts']['en'], 'its text changed');
+    same(json_decode($before, true)[1], Questions::listForSurvey($id)[1], 'the next question did not');
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $qText, 'q_prompt' => 'Your full name']);
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the question form has the _end guard');
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => '999999', 'q_prompt' => 'x', '_end' => '1']);
+    ok($said($r, 'Unknown action.'), 'a question that is not the survey\'s: refused');
 
     // options
-    $optionsPath = $path . '&question=' . $qSingle;
+    $optionsPath = $path . '&edit=' . $qSingle;
     $r = http_option_add($jar, $id, $qSingle, 'Yes');
     ok(http_survey_ok($r), 'an option is added');
     http_option_add($jar, $id, $qSingle, 'No', 'nope');
@@ -2383,10 +2381,10 @@ test('HTTP: pages, question types and options: admin editing page by page, and t
     ok($said($r, 'This question already has an option with that key.'), 'a key that is taken is refused');
     $r = http_option_add($jar, $id, $qSingle, 'Bad', 'Not Valid');
     ok($said($r, 'A key has lower case letters, digits, _ and - (at most 40 characters).'), 'and so is a key with the wrong characters');
-    $r = http_survey_post($jar, $id, ['action' => 'save_options', 'question_id' => (string) $qSingle, 'new_label' => 'Lost']);
-    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the options form has the _end guard too');
+    $r = http_survey_post($jar, $id, ['action' => 'add_option', 'question_id' => (string) $qSingle, 'new_label' => 'Lost']);
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the options forms have the _end guard too');
     same(2, count(QuestionOptions::listForQuestion($qSingle)), 'two options after all that');
-    $r = http_survey_post($jar, $id, ['action' => 'save_options', 'question_id' => (string) $qText, '_end' => '1', 'new_label' => 'On a text question']);
+    $r = http_survey_post($jar, $id, ['action' => 'add_option', 'question_id' => (string) $qText, '_end' => '1', 'new_label' => 'On a text question']);
     ok($said($r, 'Unknown action.'), 'a text question has no options');
     foreach (['Red', 'Green', 'Blue'] as $label) {
         http_option_add($jar, $id, $qMulti, $label);
@@ -2394,13 +2392,15 @@ test('HTTP: pages, question types and options: admin editing page by page, and t
     same(['red', 'green', 'blue'], array_column(QuestionOptions::listForQuestion($qMulti), 'key'), 'three colours');
     $yes = QuestionOptions::listForQuestion($qSingle)[0]['id'];
     $no = QuestionOptions::listForQuestion($qSingle)[1]['id'];
-    $r = http_survey_post($jar, $id, ['action' => 'save_options', 'question_id' => (string) $qSingle, '_end' => '1', 'o_position' => [$yes => '1', $no => '2'], 'o_label' => [$yes => 'Ja', $no => 'Nein'], 'new_label' => '', 'new_key' => '', 'new_position' => ''], '&locale=de');
-    ok(http_survey_ok($r), 'German labels saved');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_option', 'question_id' => (string) $qSingle, 'option_id' => (string) $yes, 'o_position' => '1', 'o_label' => 'Ja', '_end' => '1'], '&locale=de')), 'a German label saved (one option, one request)');
+    http_survey_post($jar, $id, ['action' => 'save_option', 'question_id' => (string) $qSingle, 'option_id' => (string) $no, 'o_position' => '2', 'o_label' => 'Nein', '_end' => '1'], '&locale=de');
     same(['de' => 'Ja', 'en' => 'Yes'], QuestionOptions::listForQuestion($qSingle)[0]['labels'], 'per locale');
+    $r = http_survey_post($jar, $id, ['action' => 'save_option', 'question_id' => (string) $qSingle, 'option_id' => (string) $yes, 'o_position' => '1', 'o_label' => 'Ja']);
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the option row has the _end guard');
     $page = http_request('GET', $optionsPath, [], $jar)['body'];
-    ok(str_contains($page, 'id="options"') && str_contains($page, '<code>yes</code>') && str_contains($page, 'name="o_label[' . $yes . ']"'), 'the options card shows them');
-    ok(http_sentinel_is_last(http_form_slice($page, 'id="options"')), 'with _end as its last field');
-
+    ok(str_contains($page, '<code>yes</code>') && str_contains($page, 'name="option_id" value="' . $yes . '"') && str_contains($page, 'name="act" value="delete_option:' . $qSingle . ':' . $yes . '"'), 'the open question shows its options and their buttons');
+    ok(http_sentinel_is_last(http_form_slice($page, 'value="save_option"')), 'an option form ends with _end');
+    same(2, substr_count($page, 'value="save_option"'), 'only the open question\'s options are rendered as forms');
     // the public form
     $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     ok(http_survey_ok($r), 'opened');
@@ -2459,100 +2459,146 @@ test('HTTP: pages, question types and options: admin editing page by page, and t
     $r = http_survey_post($jar, $id, ['action' => 'delete_option', 'question_id' => (string) $qMulti, 'option_id' => (string) $yes]);
     ok($said($r, 'This option has been chosen in an answer (or does not exist) and cannot be deleted.'), 'an option of another question is not found');
     $edit = http_request('GET', $optionsPath, [], $jar)['body'];
-    ok(!str_contains($edit, 'id="delete-option-' . $yes . '"') && str_contains($edit, 'cannot be deleted'), 'the page offers no delete button for a chosen option');
+    ok(!str_contains($edit, 'value="delete_option:' . $qSingle . ':' . $yes . '"') && str_contains($edit, 'cannot be deleted'), 'the page offers no delete button for a chosen option');
     $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $qSingle]);
     ok(!http_survey_ok($r), 'a question with answers still cannot be deleted');
-    $r = http_survey_post($jar, $id, ['action' => 'delete_page', 'page_id' => (string) $p2]);
-    ok($said($r, 'A page that still has questions, and the last page of a survey, cannot be deleted.'), 'a page with questions cannot be deleted');
-    $extra = SurveyPages::create($id, 9);
-    $r = http_survey_post($jar, $id, ['action' => 'delete_page', 'page_id' => (string) $extra]);
-    ok($said($r, 'The page has been deleted.'), 'an empty page can');
-    same(2, count(SurveyPages::listForSurvey($id)), 'back to two pages');
+    // page breaks of a survey that has answers: removing and adding them moves questions, it does not touch the wording
+    $meaning = static function () use ($id): string {
+        $rows = array_map(fn (array $q): array => [$q['id'], $q['prompts'], $q['required'], $q['options'], $q['answer_count']], Questions::listForSurvey($id));
+        usort($rows, fn (array $x, array $y): int => $x[0] <=> $y[0]);
+        return json_encode($rows);
+    };
+    $answeredBefore = $meaning();
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_remove:' . $p2]);
+    ok($said($r, 'The page break has been removed; the questions joined the page above.'), 'a page break can be removed while answers exist');
+    same(1, count(SurveyPages::listForSurvey($id)), 'one page again');
+    same([$qText, $qEmail, $qInt, $qSingle, $qMulti], array_column(Questions::listForSurvey($id, $p1), 'id'), 'all questions are on it, in order');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_remove:' . $p1]);
+    ok($said($r, 'The first page has no page break to remove.'), 'the first page has no break');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_after:' . $qInt]);
+    ok($said($r, 'The page break has been added. You can name the new page below.'), 'a break can be added again, also after answered questions');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'move_up:' . $qSingle]);
+    ok($said($r, 'The question has been moved.'), 'an answered question moves');
+    same($answeredBefore, $meaning(), 'moving and breaking changed no wording, required flag, option or answer');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'delete_question:' . $qSingle]);
+    ok(!http_survey_ok($r), 'an answered question is still not deleted (also through the list button)');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'nonsense:1']);
+    ok($said($r, 'Unknown action.'), 'an unknown list action is refused');
     // after the first answer the type of an existing question cannot change (the form shows it, it does not post it)
-    $r = http_survey_post($jar, $id, ['action' => 'save_questions', 'page_id' => (string) $p2, '_end' => '1', 'q_position' => [$qInt => '5'], 'q_prompt' => [$qInt => 'Your age'], 'type' => [$qInt => 'text']]);
+    $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $qInt, '_end' => '1', 'q_prompt' => 'Your age', 'type' => 'text']);
     same('integer', Questions::find($qInt, $id)['type'], 'a type is not changed by a post');
 });
 
-test('HTTP: a survey with many questions is edited page by page, and the forms stay small', function (): void {
+/** The most fields (named inputs, text areas, selects) any single form of the page has. */
+function http_max_form_fields(string $html): int
+{
+    $max = 0;
+    foreach (preg_split('#</form>#', $html) as $chunk) {
+        $start = strrpos($chunk, '<form');
+        if ($start === false) {
+            continue;
+        }
+        $max = max($max, preg_match_all('/<(?:input|textarea|select)\b[^>]*\bname="/', substr($chunk, $start)));
+    }
+    return $max;
+}
+
+test('HTTP: a survey of 400 questions: the list is one cheap page, every action is a small request, also on a server limited to 100 variables', function (): void {
     [$jar] = http_admin_session('sv-many@example.org');
     $survey = http_survey_create($jar, 'Many', 'anonymous', false);
     $id = (int) $survey['id'];
-    $first = SurveyPages::firstId($id);
-    $pages = [$first];
-    for ($i = 2; $i <= 6; $i++) {
+    $pages = [SurveyPages::firstId($id)];
+    for ($i = 2; $i <= 20; $i++) {
         $pages[] = SurveyPages::create($id, $i);
     }
+    $country = 0;
     foreach ($pages as $n => $pageId) {
-        for ($i = 1; $i <= 20; $i++) { // 6 pages of 20: 120 questions, 360 fields in the old single form
-            Questions::savePrompt(Questions::create($id, $i, false, 'text', $pageId), 'en', 'Question ' . ($n + 1) . '.' . $i);
+        for ($i = 1; $i <= 20; $i++) { // 20 pages of 20: 400 questions, 1200 fields in the old single form
+            $type = $n === 0 && $i === 1 ? 'single_choice' : 'text';
+            $q = Questions::create($id, $i, false, $type, $pageId);
+            Questions::savePrompt($q, 'en', 'Question ' . ($n + 1) . '.' . $i);
+            if ($type === 'single_choice') {
+                $country = $q;
+            }
         }
     }
-    same(120, Questions::count($id), '120 questions');
-    $page3 = $pages[2];
-    $html = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&page=' . $page3, [], $jar)['body'];
-    $fields = http_form_fields(http_form_slice($html, 'id="questions-form"'));
-    $count = count($fields) + 20 + 2; // the check boxes (left out above) and the new-question check box are fields too
-    ok($count < 100, 'the form of one page has about ' . $count . ' fields, not 360');
-    ok(http_sentinel_is_last(http_form_slice($html, 'id="questions-form"')), 'and still ends with _end');
-    ok(str_contains($html, 'Question 3.1') && !str_contains($html, 'Question 2.1') && !str_contains($html, 'Question 4.1'), 'it shows the questions of this page only');
+    for ($i = 1; $i <= 168; $i++) { // a long option list, like a list of countries
+        QuestionOptions::saveLabel((int) QuestionOptions::add($country, 'c' . $i, $i), 'en', 'Country ' . $i);
+    }
+    same(400, Questions::count($id), '400 questions');
+    $path = '/en/admin/survey-edit?id=' . $id;
+    $list = http_request('GET', $path, [], $jar);
+    same(200, $list['status'], 'the list renders');
+    same(400, substr_count($list['body'], '<li class="list-group-item" id="q-'), 'with every question, on one page');
+    ok(http_max_form_fields($list['body']) <= 8, 'the largest form of the list has ' . http_max_form_fields($list['body']) . ' fields (at most 8)');
+    $open = http_request('GET', $path . '&edit=' . $country, [], $jar)['body'];
+    same(168, substr_count($open, 'value="save_option"'), 'the open question shows 168 option rows');
+    ok(http_max_form_fields($open) <= 8, 'and each of them is a form of at most ' . http_max_form_fields($open) . ' fields');
+    ok(http_sentinel_is_last(http_form_slice($open, 'value="save_option"')), 'ending with _end');
 
-    // a server that accepts at most 100 variables per request: one page saves, fully
+    // a server that accepts at most 100 variables per request: every action works
     $port = http_free_port();
     $process = http_start($port, ['max_input_vars' => '100', 'display_errors' => '0']);
     $normal = $GLOBALS['ss_http']['port'];
     $GLOBALS['ss_http']['port'] = $port;
     try {
-        $post = $fields;
-        foreach (array_column(Questions::listForSurvey($id, $page3), 'id') as $i => $qid) {
-            $post['q_prompt[' . $qid . ']'] = 'Renamed ' . ($i + 1);
-        }
-        $r = http_survey_post($jar, $id, $post);
-        ok(http_survey_ok($r), 'a page of 20 questions is saved on a server with max_input_vars=100');
-        $prompts = array_map(fn (array $q): string => $q['prompts']['en'], Questions::listForSurvey($id, $page3));
-        same(array_map(fn (int $i): string => 'Renamed ' . $i, range(1, 20)), $prompts, 'every question of the page was saved');
-        same('Question 2.1', Questions::listForSurvey($id, $pages[1])[0]['prompts']['en'], 'the other pages are as they were');
+        $all = fn (): array => array_column(Questions::listForSurvey($id), 'id');
+        $ids = $all();
+        same(200, http_request('GET', $path, [], $jar)['status'], 'the list renders there too');
+        $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_after:' . $ids[5]]);
+        ok(http_survey_ok($r), 'a page break is added');
+        same(21, count(SurveyPages::listForSurvey($id)), 'a 21st page');
+        same($ids, $all(), 'the order of the questions did not change');
+        $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'move_down:' . $ids[0]]);
+        ok(http_survey_ok($r), 'a question moves down');
+        same($ids[1], $all()[0], 'and it did');
+        $r = http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $ids[2], 'q_prompt' => 'Renamed', '_end' => '1']);
+        ok(http_survey_ok($r), 'one question is saved');
+        same('Renamed', Questions::find($ids[2], $id)['prompts']['en'], 'and stored');
+        $first = QuestionOptions::listForQuestion($country)[0]['id'];
+        $r = http_survey_post($jar, $id, ['action' => 'save_option', 'question_id' => (string) $country, 'option_id' => (string) $first, 'o_position' => '1', 'o_label' => 'Renamed country', '_end' => '1']);
+        ok(http_survey_ok($r), 'one option is saved');
+        same('Renamed country', QuestionOptions::listForQuestion($country)[0]['labels']['en'], 'and stored');
+        $r = http_option_add($jar, $id, $country, 'One more');
+        ok(http_survey_ok($r), 'an option is added');
+        same(169, count(QuestionOptions::listForQuestion($country)), 'to the 168');
+        $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_remove:' . SurveyPages::listForSurvey($id)[1]['id']]);
+        ok(http_survey_ok($r), 'a page break is removed');
+        same(20, count(SurveyPages::listForSurvey($id)), 'back to 20 pages');
+        same(400, Questions::count($id), 'no question was lost');
     } finally {
         $GLOBALS['ss_http']['port'] = $normal;
         proc_terminate($process);
     }
     Surveys::deleteWithoutResponses($id);
 });
-
 test('HTTP: answered questions are locked in the admin (prompt, required, option labels), also against a direct POST; the rest stays editable', function (): void {
     [$jar] = http_admin_session('sv-lock@example.org');
     $survey = http_survey_create($jar, 'Locking', 'anonymous', false);
     $id = (int) $survey['id'];
-    $p1 = SurveyPages::firstId($id);
     $path = '/en/admin/survey-edit?id=' . $id;
     $said = static fn (array $r, string $text): bool => $r['status'] === 303 && $r['alert'] === $text;
     $lockedQuestion = 'This question already has answers: its wording and required setting can no longer be changed. Nothing was saved.';
     $lockedOptions = 'This question already has answers: the option labels can no longer be changed. Nothing was saved.';
 
-    ok(http_survey_ok(http_page_question($jar, $id, $p1, 'Free question', 'text', true)), 'an unanswered question');
-    ok($said(http_page_question($jar, $id, $p1, 'Answered question', 'single_choice', true), 'Saved. Add the options of the new question below.'), 'a question that will be answered');
-    ok(http_survey_ok(http_page_question($jar, $id, $p1, 'Answered text', 'text', false)), 'another one');
-    [$free, $answered, $answeredText] = array_column(Questions::listForSurvey($id, $p1), 'id');
+    ok(http_survey_ok(http_page_question($jar, $id, 0, 'Free question', 'text', true)), 'an unanswered question');
+    ok($said(http_page_question($jar, $id, 0, 'Answered question', 'single_choice', true), 'Saved. Add the options of the new question below.'), 'a question that will be answered');
+    ok(http_survey_ok(http_page_question($jar, $id, 0, 'Answered text', 'text', false)), 'another one');
+    [$free, $answered, $answeredText] = array_column(Questions::listForSurvey($id), 'id');
     http_option_add($jar, $id, $answered, 'Yes', 'yes');
     http_option_add($jar, $id, $answered, 'No', 'no');
     [$oYes, $oNo] = array_column(QuestionOptions::listForQuestion($answered), 'id');
     ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'survey opened');
+    $saveQuestion = fn (int $q, string $prompt, bool $required, string $query = ''): array => http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $q, 'q_prompt' => $prompt, 'q_required' => $required ? '1' : '', '_end' => '1'], $query);
+    $saveOption = fn (int $o, string $label, string $position, string $query = ''): array => http_survey_post($jar, $id, ['action' => 'save_option', 'question_id' => (string) $answered, 'option_id' => (string) $o, 'o_position' => $position, 'o_label' => $label, '_end' => '1'], $query);
 
-    // before any answer: prompt, required and labels are editable (and the page shows normal fields)
-    $html = http_request('GET', $path, [], $jar)['body'];
+    // before any answer: prompt, required and labels are editable, and the page shows normal fields
+    $html = http_request('GET', $path . '&edit=' . $answered, [], $jar)['body'];
     ok(!str_contains($html, 'readonly'), 'no answers: no read-only field on the page');
-    $questionsForm = fn (array $override = []): array => ['action' => 'save_questions', 'page_id' => (string) $p1, '_end' => '1', 'new_prompt' => '', 'new_position' => '',
-        'q_position' => [$free => '1', $answered => '2', $answeredText => '3'],
-        'q_prompt' => [$free => 'Free question', $answered => 'Answered question', $answeredText => 'Answered text'],
-        'q_required' => [$free => '1', $answered => '1']] + [] ;
-    $merge = static fn (array $base, array $override): array => array_replace_recursive($base, $override);
-    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Answered question, reworded']]));
-    ok(http_survey_ok($r), 'an unanswered survey: the prompt can be reworded');
-    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Answered question']]));
-    ok(http_survey_ok($r), 'and back');
-    $optionsForm = fn (array $override = []): array => array_replace_recursive(['action' => 'save_options', 'question_id' => (string) $answered, '_end' => '1', 'new_label' => '', 'new_key' => '', 'new_position' => '',
-        'o_position' => [$oYes => '1', $oNo => '2'], 'o_label' => [$oYes => 'Yes', $oNo => 'No']], $override);
-    ok(http_survey_ok(http_survey_post($jar, $id, $optionsForm(['o_label' => [$oNo => 'Nope']]))), 'a label can be changed before there are answers');
-    ok(http_survey_ok(http_survey_post($jar, $id, $optionsForm())), 'and changed back');
+    ok(http_survey_ok($saveQuestion($answered, 'Answered question, reworded', true)), 'an unanswered survey: the prompt can be reworded');
+    ok(http_survey_ok($saveQuestion($answered, 'Answered question', true)), 'and back');
+    ok(http_survey_ok($saveOption($oNo, 'Nope', '2')), 'a label can be changed before there are answers');
+    ok(http_survey_ok($saveOption($oNo, 'No', '2')), 'and changed back');
 
     // an answer arrives
     $rid = Responses::submit($id, null, null, 'en', [$answered => 'yes', $answeredText => 'text']);
@@ -2561,97 +2607,78 @@ test('HTTP: answered questions are locked in the admin (prompt, required, option
     $before = $state();
 
     // the page now shows the lock
-    $html = http_request('GET', $path, [], $jar)['body'];
-    $form = http_form_slice($html, 'id="questions-form"');
-    ok(preg_match('/name="q_prompt\[' . $answered . '\]"[^>]*\breadonly\b/', $form) === 1, 'the prompt of the answered question is read-only');
-    ok(preg_match('/name="q_prompt\[' . $free . '\]"[^>]*\breadonly\b/', $form) !== 1, 'the other one is not');
-    ok(preg_match('/<input[^>]*type="checkbox"[^>]*\bdisabled\b/', $form) === 1 && str_contains($form, 'name="q_required[' . $answered . ']" value="1"'), 'required: a disabled box and a hidden field with the stored value');
+    $html = http_request('GET', $path . '&edit=' . $answered, [], $jar)['body'];
+    $form = http_form_slice($html, 'id="question-form-' . $answered . '"');
+    ok(preg_match('/name="q_prompt"[^>]*\breadonly\b/', $form) === 1, 'the prompt of the answered question is read-only');
+    ok(preg_match('/<input[^>]*type="checkbox"[^>]*\bdisabled\b/', $form) === 1 && str_contains($form, 'name="q_required" value="1"'), 'required: a disabled box and a hidden field with the stored value');
     ok(str_contains($form, 'wording and required setting are locked'), 'and the reason is explained');
-    ok(str_contains($form, 'name="q_position[' . $answered . ']"') && !preg_match('/name="q_position\[' . $answered . '\]"[^>]*readonly/', $form), 'the position stays editable');
-    $optionsHtml = http_form_slice(http_request('GET', $path . '&question=' . $answered, [], $jar)['body'], 'id="options"');
-    ok(preg_match('/name="o_label\[' . $oYes . '\]"[^>]*\breadonly\b/', $optionsHtml) === 1 && preg_match('/name="o_label\[' . $oNo . '\]"[^>]*\breadonly\b/', $optionsHtml) === 1, 'all option labels are read-only (also the one nobody chose)');
-    ok(str_contains($optionsHtml, 'existing option labels are locked') && !preg_match('/name="o_position\[' . $oYes . '\]"[^>]*readonly/', $optionsHtml) && str_contains($optionsHtml, 'name="new_label"'), 'with a note; position and "new option" stay active');
+    ok(!str_contains(http_form_slice(http_request('GET', $path . '&edit=' . $free, [], $jar)['body'], 'id="question-form-' . $free . '"'), 'readonly'), 'an unanswered question is not read-only');
+    $optionForm = http_form_slice($html, 'name="option_id" value="' . $oYes . '"');
+    ok(preg_match('/name="o_label"[^>]*\breadonly\b/', $optionForm) === 1 && preg_match('/name="o_label"[^>]*\breadonly\b/', http_form_slice($html, 'name="option_id" value="' . $oNo . '"')) === 1, 'all option labels are read-only (also the one nobody chose)');
+    ok(str_contains($html, 'existing option labels are locked') && !preg_match('/name="o_position"[^>]*readonly/', $optionForm) && str_contains($html, 'name="new_label"'), 'with a note; position and "new option" stay active');
 
     // the unchanged form, exactly as the browser posts it, is accepted
     $fields = http_form_fields($form);
-    $fields['q_prompt[' . $free . ']'] = 'Free question';
-    $fields['q_prompt[' . $answered . ']'] = 'Answered question';
-    $fields['q_prompt[' . $answeredText . ']'] = 'Answered text';
-    $r = http_survey_post($jar, $id, $fields + ['q_required' => [$free => '1']]);
-    ok(http_survey_ok($r), 'the form as rendered (read-only values, hidden required) can be saved');
+    $fields['q_prompt'] = 'Answered question';
+    ok(http_survey_ok(http_survey_post($jar, $id, $fields)), 'the form as rendered (read-only value, hidden required) can be saved');
     same($before, $state(), 'and changes nothing');
+    ok(http_survey_ok($saveOption($oYes, 'Yes', '1')), 'so can an option row as rendered');
+    same($before, $state(), 'also without changes');
 
     // blocked: every kind of change, direct POST, nothing saved (same refusal as deleting an answered question)
-    $blocked = [
-        'prompt' => ['q_prompt' => [$answered => 'Answered question?']],
-        'prompt of a text question' => ['q_prompt' => [$answeredText => 'Changed']],
-        'emptied prompt' => ['q_prompt' => [$answered => '']],
-        'required switched off' => ['q_required' => [$answered => '']],
-    ];
-    foreach ($blocked as $what => $override) {
-        $form = $questionsForm();
-        if ($what === 'required switched off') {
-            unset($form['q_required'][$answered]);
-        } else {
-            $form = array_replace_recursive($form, $override);
-        }
-        $r = http_survey_post($jar, $id, $form);
-        // an emptied default-language prompt is refused by the form validation before the lock is reached
-        ok($what === 'emptied prompt' ? !http_survey_ok($r) : $said($r, $lockedQuestion), 'blocked: ' . $what . ' (' . (string) $r['alert'] . ')');
+    foreach (['prompt' => $saveQuestion($answered, 'Answered question?', true), 'prompt of a text question' => $saveQuestion($answeredText, 'Changed', false),
+        'required switched off' => $saveQuestion($answered, 'Answered question', false), 'required switched on' => $saveQuestion($answeredText, 'Answered text', true)] as $what => $r) {
+        ok($said($r, $lockedQuestion), 'blocked: ' . $what . ' (' . (string) $r['alert'] . ')');
         same($before, $state(), 'and nothing changed: ' . $what);
     }
-    $form = $questionsForm();
-    $form['q_required'][$answeredText] = '1'; // required switched ON for an answered question
-    ok($said(http_survey_post($jar, $id, $form), $lockedQuestion), 'blocked: required switched on');
-    // one locked change in a form with allowed changes: the whole save is refused
-    $form = $merge($questionsForm(), ['q_position' => [$free => '7'], 'q_prompt' => [$free => 'Free reworded', $answered => 'Sneaky']]);
-    ok($said(http_survey_post($jar, $id, $form), $lockedQuestion), 'blocked: a locked change next to allowed ones');
-    same($before, $state(), 'nothing of it was saved, not even the allowed part');
-    $de = http_request('POST', '/de/admin/survey-edit?id=' . $id . '&locale=de', ['_csrf' => http_csrf(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']), 'action' => 'save_questions', 'page_id' => (string) $p1, '_end' => '1', 'new_prompt' => '', 'new_position' => '', 'q_position' => [$answered => '2'], 'q_required' => [$free => '1', $answered => '1'], 'q_prompt' => [$answered => 'Neue Frage', $free => '', $answeredText => '']], $jar);
+    $r = $saveQuestion($answered, '', true);
+    ok(!http_survey_ok($r), 'blocked: an emptied prompt (the form validation refuses it before the lock is reached)');
+    same($before, $state(), 'and nothing changed');
+    $de = http_request('POST', '/de/admin/survey-edit?id=' . $id . '&locale=de', ['_csrf' => http_csrf(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']), 'action' => 'save_question', 'question_id' => (string) $answered, 'q_prompt' => 'Neue Frage', 'q_required' => '1', '_end' => '1'], $jar);
     same(303, $de['status'], 'a German prompt for an answered question: redirected');
-    $deAlert = http_alert(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']);
-    same('Diese Frage hat bereits Antworten: Wortlaut und Pflichtangabe können nicht mehr geändert werden. Es wurde nichts gespeichert.', $deAlert, 'the refusal is in German on the German page');
+    same('Diese Frage hat bereits Antworten: Wortlaut und Pflichtangabe können nicht mehr geändert werden. Es wurde nichts gespeichert.', http_alert(http_request('GET', '/de/admin/survey-edit?id=' . $id . '&locale=de', [], $jar)['body']), 'the refusal is in German on the German page');
     same($before, $state(), 'and no language was added');
 
-    // options: labels refused, key and position handling stays
-    foreach ([['o_label' => [$oNo => 'Nope']], ['o_label' => [$oYes => 'Yes!']], ['o_label' => [$oNo => '']]] as $i => $override) {
-        $r = http_survey_post($jar, $id, $optionsForm($override));
-        // an emptied default-language label is refused by the form validation first
-        ok($i === 2 ? !http_survey_ok($r) : $said($r, $lockedOptions), 'blocked: option label change #' . $i . ' (' . (string) $r['alert'] . ')');
+    // options: labels refused
+    foreach ([[$oNo, 'Nope'], [$oYes, 'Yes!']] as $i => [$option, $label]) {
+        $r = $saveOption($option, $label, '1');
+        ok($said($r, $lockedOptions), 'blocked: option label change #' . $i . ' (' . (string) $r['alert'] . ')');
     }
-    same($before, $state(), 'no label changed');
-    same(false, array_key_exists('de', QuestionOptions::listForQuestion($answered)[0]['labels']), 'and none was added');
+    $r = $saveOption($oYes, 'Ja', '1', '&locale=de');
+    ok($said($r, $lockedOptions), 'blocked: a label in a new language');
+    ok(!http_survey_ok($saveOption($oNo, '', '2')), 'blocked: an emptied label (refused by the form validation first)');
+    same($before, $state(), 'no label changed and none was added');
 
     // allowed: position of a question and of an option, a new option, the page title and intro
-    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_position' => [$answered => '9']]));
-    ok(http_survey_ok($r), 'position of an answered question: saved');
-    same(9, Questions::find($answered, $id)['position'], 'and changed');
-    $r = http_survey_post($jar, $id, $optionsForm(['o_position' => [$oYes => '5']]));
-    ok(http_survey_ok($r), 'position of an option of an answered question: saved');
-    same(5, QuestionOptions::listForQuestion($answered)[1]['position'], 'and changed');
-    $r = http_survey_post($jar, $id, $optionsForm(['new_label' => 'Maybe', 'new_key' => 'maybe']));
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'move_up:' . $answered]);
+    ok(http_survey_ok($r), 'position of an answered question: moved');
+    same([$answered, $free, $answeredText], array_column(Questions::listForSurvey($id), 'id'), 'and it is first now');
+    $r = http_survey_post($jar, $id, ['action' => 'move_question', 'question_id' => (string) $answered, 'to' => '3']);
+    ok(http_survey_ok($r), '... and moved to a place by number');
+    same($answered, array_column(Questions::listForSurvey($id), 'id')[2], 'third');
+    ok(http_survey_ok($saveOption($oYes, 'Yes', '5')), 'position of an option of an answered question: saved');
+    same(5, array_column(QuestionOptions::listForQuestion($answered), 'position', 'id')[$oYes], 'and changed');
+    $r = http_option_add($jar, $id, $answered, 'Maybe', 'maybe');
     ok(http_survey_ok($r), 'a new option on an answered question: saved');
-    same(['yes', 'no', 'maybe'], array_column(QuestionOptions::listForQuestion($answered), 'key'), 'it is there');
-    same(['en' => 'Maybe'], array_column(QuestionOptions::listForQuestion($answered), 'labels', 'key')['maybe'], 'with its label');
-    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $p1, 'page_position' => '1', 'page_title' => 'Renamed page', 'page_intro' => 'New intro']);
+    same(['no', 'yes', 'maybe'], array_column(QuestionOptions::listForQuestion($answered), 'key'), 'it is there');
+    same('Maybe', array_column(QuestionOptions::listForQuestion($answered), 'labels', 'key')['maybe']['en'] ?? null, 'with its label');
+    $pageId = SurveyPages::firstId($id);
+    $r = http_survey_post($jar, $id, ['action' => 'save_page', 'page_id' => (string) $pageId, 'page_title' => 'Renamed page', 'page_intro' => 'New intro', '_end' => '1']);
     ok(http_survey_ok($r), 'page title and intro are still editable');
-    same('Renamed page', SurveyPages::find($p1, $id)['titles']['en'], 'and changed');
-    $r = http_survey_post($jar, $id, ['action' => 'delete_question', 'question_id' => (string) $answered]);
-    ok($said($r, 'This question already has answers (or does not exist) and cannot be deleted.'), 'for comparison: deleting an answered question is refused the same way (303 + message)');
+    same('Renamed page', SurveyPages::find($pageId, $id)['titles']['en'], 'and changed');
+    foreach ([['list_action', ['act' => 'delete_question:' . $answered]], ['delete_question', ['question_id' => (string) $answered]]] as [$action, $extra]) {
+        $r = http_survey_post($jar, $id, ['action' => $action] + $extra);
+        ok($said($r, 'This question already has answers (or does not exist) and cannot be deleted.'), 'for comparison: deleting an answered question is refused the same way (' . $action . ')');
+    }
     same('Answered question', Questions::find($answered, $id)['prompts']['en'], 'the wording is as it was');
     same([true, true], [Questions::find($answered, $id)['required'], Questions::find($free, $id)['required']], 'the required flags too');
 
     // the unanswered question next to it is fully editable
-    $r = http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$free => 'Free, reworded']]));
-    ok(http_survey_ok($r), 'an unanswered question: prompt');
-    $form = $merge($questionsForm(), ['q_prompt' => [$free => 'Free, reworded']]);
-    unset($form['q_required'][$free]);
-    ok(http_survey_ok(http_survey_post($jar, $id, $form)), 'an unanswered question: required off');
+    ok(http_survey_ok($saveQuestion($free, 'Free, reworded', false)), 'an unanswered question: prompt and required');
     same([false, 'Free, reworded'], [Questions::find($free, $id)['required'], Questions::find($free, $id)['prompts']['en']], 'both changed');
     db()->exec('DELETE FROM responses');
-    ok(http_survey_ok(http_survey_post($jar, $id, $merge($questionsForm(), ['q_prompt' => [$answered => 'Now editable']]))), 'once the answers are gone the question can be edited again');
+    ok(http_survey_ok($saveQuestion($answered, 'Now editable', true)), 'once the answers are gone the question can be edited again');
 });
-
 test('HTTP: the public survey falls back per text to the survey language: an option added after answers has only the default-language label', function (): void {
     [$jar] = http_admin_session('sv-fallback@example.org');
     $survey = http_survey_create($jar, 'Fallback', 'anonymous', false);
@@ -2720,11 +2747,12 @@ test('HTTP: survey edit tabs; invited-only surveys: participants, new members by
 
     // two tabs
     $questionsTab = http_request('GET', '/en/admin/survey-edit?id=' . $id, [], $jar)['body'];
-    ok(str_contains($questionsTab, 'aria-current="page">Questions</a>'), 'the question editor is the default tab');
-    ok(str_contains($questionsTab, 'id="questions-form"') && !str_contains($questionsTab, 'name="answer_mode"'), 'questions tab: questions, no settings');
+    ok(str_contains($questionsTab, 'aria-current="page">Questions '), 'the question editor is the default tab');
+    ok(str_contains($questionsTab, '<span class="badge text-bg-secondary">1</span></a>'), 'the tab shows the number of questions');
+    ok(str_contains($questionsTab, 'id="actions"') && !str_contains($questionsTab, 'name="answer_mode"'), 'questions tab: questions, no settings');
     $settingsTab = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
     ok(str_contains($settingsTab, 'aria-current="page">Settings</a>'), 'settings tab');
-    ok(str_contains($settingsTab, 'name="answer_mode"') && str_contains($settingsTab, 'name="invited_only"') && !str_contains($settingsTab, 'id="questions-form"'), 'settings tab: settings, no questions');
+    ok(str_contains($settingsTab, 'name="answer_mode"') && str_contains($settingsTab, 'name="invited_only"') && !str_contains($settingsTab, 'id="actions"'), 'settings tab: settings, no questions');
     ok(str_contains($settingsTab, 'id="participants"'), 'participants card for an identified survey');
 
     // invited-only needs "identified"
@@ -2787,9 +2815,331 @@ test('HTTP: survey edit tabs; invited-only surveys: participants, new members by
     same(403, http_request('GET', $link, [], $ottoJar)['status'], 'removed: no access any more');
 
     // invited-only off: every signed-in user again
-    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified'], '&tab=settings');
+    $offForm = ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'identified'];
+    http_survey_post($jar, $id, $offForm, '&tab=settings');
+    same(true, Surveys::find($id)['invited_only'], 'switching off asks first (the list is not empty)');
+    http_survey_post($jar, $id, $offForm + ['confirm_clear' => '1', 'confirm_count' => (string) count(SurveyInvitations::memberIds($id))], '&tab=settings');
     same(false, Surveys::find($id)['invited_only'], 'switched off');
     same(200, http_request('GET', $link, [], $basicJar)['status'], 'off: a signed-in user gets the survey');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: the removed bulk actions and the old ?page=/?question= parameters degrade harmlessly', function (): void {
+    [$jar] = http_admin_session('sv-old@example.org');
+    $survey = http_survey_create($jar, 'Old links', 'anonymous', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'First', true);
+    http_survey_question($jar, $id, 'Second', false);
+    [$q1, $q2] = array_column(Questions::listForSurvey($id), 'id');
+    $pageId = SurveyPages::firstId($id);
+    $snapshot = json_encode([Questions::listForSurvey($id), SurveyPages::listForSurvey($id)]);
+    $path = '/en/admin/survey-edit?id=' . $id;
+    // old links: the plain questions tab, no form open, no error
+    foreach (['&page=' . $pageId, '&question=' . $q1, '&page=' . $pageId . '&question=' . $q1 . '&locale=de', '&page=999999&question=abc'] as $query) {
+        $r = http_request('GET', $path . $query, [], $jar);
+        same(200, $r['status'], 'old parameters: a normal page (' . $query . ')');
+        ok(str_contains($r['body'], 'aria-current="page"') && str_contains($r['body'], 'id="actions"') && !str_contains($r['body'], 'id="question-form-') && http_alert($r['body']) === null, 'the questions tab, nothing open, no message (' . $query . ')');
+    }
+    // the removed actions: refused with the usual redirect and message, nothing changes
+    foreach ([
+        ['save_questions', ['page_id' => (string) $pageId, '_end' => '1', 'q_position' => [$q1 => '9'], 'q_prompt' => [$q1 => 'Changed'], 'new_prompt' => 'Sneaky']],
+        ['save_options', ['question_id' => (string) $q1, '_end' => '1', 'new_label' => 'x']],
+        ['add_page', ['new_page_title' => 'x', 'new_page_position' => '']],
+        ['delete_page', ['page_id' => (string) $pageId]],
+    ] as [$action, $form]) {
+        $r = http_survey_post($jar, $id, ['action' => $action] + $form, '&page=' . $pageId);
+        ok($r['status'] === 303 && $r['alert'] === 'Unknown action.', 'removed action refused: ' . $action);
+        same($snapshot, json_encode([Questions::listForSurvey($id), SurveyPages::listForSurvey($id)]), 'and nothing changed: ' . $action);
+    }
+    Surveys::deleteWithoutResponses($id);
+});
+
+test('HTTP: participant actions: refusals, who ends up on the list, other surveys, where the forms post to', function (): void {
+    $creatorId = Members::create('inv2-creator@example.org', false, null, 'Cora Creator', true);
+    test_account_for($creatorId, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    $jar = [];
+    http_login($jar, 'inv2-creator@example.org');
+    $survey = http_survey_create($jar, 'Invited two', 'identified', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'Any question', false);
+    $other = http_survey_create($jar, 'Invited other', 'identified', false);
+    $otherId = (int) $other['id'];
+    $notOnList = 'This member is not on the list.';
+
+    // the checkbox means "1" and nothing else
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'invited_only' => 'yes'], '&tab=settings');
+    ok(http_survey_ok($r), 'a junk value for invited_only is not an error');
+    same(false, Surveys::find($id)['invited_only'], 'and does not switch it on');
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'invited_only' => '1'], '&tab=settings');
+    same(true, Surveys::find($id)['invited_only'], 'only "1" does');
+
+    // inviting and removing people who are not (or no longer) there
+    $r = http_survey_post($jar, $id, ['action' => 'invite_member', 'member_id' => '999999999'], '&tab=settings');
+    same($notOnList, $r['alert'], 'inviting a member that does not exist is refused');
+    $r = http_survey_post($jar, $id, ['action' => 'invite_member', 'member_id' => 'abc'], '&tab=settings');
+    same($notOnList, $r['alert'], 'and so is a member id that is no number');
+    same([], SurveyInvitations::memberIds($id), 'nobody invited yet');
+    $pat = http_person('inv2-pat@example.org', false);
+    Members::setDisplayName($pat, 'Pat Present');
+    $r = http_survey_post($jar, $id, ['action' => 'uninvite_member', 'member_id' => (string) $pat], '&tab=settings');
+    same($notOnList, $r['alert'], 'removing a member who is not on the list is refused, not reported as done');
+
+    // add_member puts the person on this survey's list: a new one and one that is a member already
+    http_survey_post($jar, $id, ['action' => 'add_member', 'name' => 'Nora New', 'email' => 'inv2-nora@example.org'], '&tab=settings');
+    $nora = (int) Members::findByEmail('inv2-nora@example.org')['id'];
+    same(true, in_array($nora, SurveyInvitations::memberIds($id), true), 'a new member is on the list');
+    http_survey_post($jar, $id, ['action' => 'add_member', 'name' => 'Ignored Name', 'email' => 'inv2-pat@example.org'], '&tab=settings');
+    same(true, in_array($pat, SurveyInvitations::memberIds($id), true), 'an existing member is on the list');
+    same('Pat Present', Members::findById($pat)['display_name'], 'with the name they had');
+
+    // a member of ANOTHER survey cannot be renamed through this one, even if the creator added them
+    http_survey_post($jar, $otherId, ['action' => 'add_member', 'name' => 'Zed Zero', 'email' => 'inv2-zed@example.org'], '&tab=settings');
+    $zed = (int) Members::findByEmail('inv2-zed@example.org')['id'];
+    same($creatorId, (int) Members::findById($zed)['created_by'], 'Zed was added by this creator');
+    same(false, in_array($zed, SurveyInvitations::memberIds($id), true), 'but is not a participant of the first survey');
+    $r = http_survey_post($jar, $id, ['action' => 'rename_member', 'member_id' => (string) $zed, 'name' => 'Renamed'], '&tab=settings');
+    same($notOnList, $r['alert'], 'renaming through the wrong survey is refused');
+    same('Zed Zero', Members::findById($zed)['display_name'], 'name unchanged');
+
+    // the participant forms post back to the settings tab; the card exists only for identified surveys
+    $list = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&tab=settings', [], $jar)['body'];
+    ok(substr_count($list, 'tab=settings#participants') >= 3, 'rename, remove and add forms post to the settings tab');
+    ok(!str_contains($list, 'survey-edit?id=' . $id . '#participants"'), 'and none to the questions tab');
+    $anon = http_survey_create($jar, 'Anonymous two', 'anonymous', false);
+    $anonTab = http_request('GET', '/en/admin/survey-edit?id=' . (int) $anon['id'] . '&tab=settings', [], $jar)['body'];
+    ok(str_contains($anonTab, 'name="answer_mode"') && !str_contains($anonTab, 'id="participants"'), 'an anonymous survey has no participants card');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: turning "only invited members" off clears the participant list, after a confirmation that names the number', function (): void {
+    $creatorId = Members::create('inv3-creator@example.org', false, null, 'Cass Creator', true);
+    test_account_for($creatorId, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    $jar = [];
+    http_login($jar, 'inv3-creator@example.org');
+    $survey = http_survey_create($jar, 'Clear list', 'identified', false);
+    $id = (int) $survey['id'];
+    http_survey_question($jar, $id, 'Any question', false);
+    $other = http_survey_create($jar, 'Other list', 'identified', false);
+    $otherId = (int) $other['id'];
+    $tab = '&tab=settings';
+    $settingsUrl = '/en/admin/survey-edit?id=' . $id . $tab;
+    $on = ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'invited_only' => '1'];
+    $off = ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified'];
+    $invite = static function (int $surveyId, string $email) use (&$jar, $tab): int {
+        http_survey_post($jar, $surveyId, ['action' => 'add_member', 'name' => 'P ' . $email, 'email' => $email], $tab);
+        return (int) Members::findByEmail($email)['id'];
+    };
+    $cleared = 'The settings have been saved and the participant list has been cleared.';
+    $confirmBox = static fn (string $body): bool => str_contains($body, 'id="clear-confirm"');
+    // http_survey_post follows the redirect itself, which would use up the one-time confirmation view; this does not
+    $rawPost = static function (array $form) use (&$jar, $id, $tab): array {
+        $path = '/en/admin/survey-edit?id=' . $id . $tab;
+        $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+        return http_request('POST', $path, ['_csrf' => $csrf] + $form, $jar);
+    };
+
+    // an empty list: switching off just saves, no question asked
+    http_survey_post($jar, $id, $on, $tab);
+    same(true, Surveys::find($id)['invited_only'], 'on');
+    $r = http_survey_post($jar, $id, $off, $tab);
+    ok(http_survey_ok($r) && $r['alert'] !== $cleared, 'empty list: saved at once');
+    same(false, Surveys::find($id)['invited_only'], 'and off');
+
+    // two participants; another survey has a list of its own
+    http_survey_post($jar, $id, $on, $tab);
+    $a = $invite($id, 'inv3-a@example.org');
+    $b = $invite($id, 'inv3-b@example.org');
+    $c = $invite($otherId, 'inv3-c@example.org');
+    $before = json_encode([Surveys::find($id), SurveyInvitations::memberIds($id)]);
+
+    // switching off asks first and changes nothing
+    $r = $rawPost($off);
+    same([303, $settingsUrl], [$r['status'], http_location($r)], 'asked: back to the settings tab');
+    same($before, json_encode([Surveys::find($id), SurveyInvitations::memberIds($id)]), 'nothing changed yet');
+    $view = http_request('GET', $settingsUrl, [], $jar)['body'];
+    ok($confirmBox($view) && str_contains($view, 'removes all 2 participant(s)'), 'the confirmation names the number ');
+    $fields = http_form_fields(http_form_slice($view, 'id="clear-confirm"'));
+    ok(count($fields) <= 10, 'a small form: ' . count($fields) . ' fields');
+    ok(!$confirmBox(http_request('GET', $settingsUrl, [], $jar)['body']), 'a reload shows the plain settings again');
+    same($before, json_encode([Surveys::find($id), SurveyInvitations::memberIds($id)]), 'cancelling (just not confirming) leaves everything as it was');
+
+    // confirming with the number that was shown
+    $rawPost($off);
+    $view = http_request('GET', $settingsUrl, [], $jar)['body'];
+    $post = http_form_fields(http_form_slice($view, 'id="clear-confirm"'));
+    unset($post['_csrf']);
+    $r = http_survey_post($jar, $id, $post, $tab);
+    same($cleared, $r['alert'], 'confirmed: cleared');
+    same([false, []], [Surveys::find($id)['invited_only'], SurveyInvitations::memberIds($id)], 'flag off, list empty');
+    same([$c], SurveyInvitations::memberIds($otherId), 'the other survey keeps its list');
+    ok(Members::findById($a) !== null && Members::findById($b) !== null, 'the members themselves stay');
+
+    // the number must match: a list that changed in between is asked about again
+    http_survey_post($jar, $id, $on, $tab);
+    $invite($id, 'inv3-d@example.org');
+    $invite($id, 'inv3-e@example.org');
+    http_survey_post($jar, $id, $off, $tab);
+    $third = $invite($id, 'inv3-f@example.org');
+    $r = $rawPost($off + ['confirm_clear' => '1', 'confirm_count' => '2']);
+    same(303, $r['status'], 'stale count: redirected');
+    same([true, 3], [Surveys::find($id)['invited_only'], count(SurveyInvitations::memberIds($id))], 'nothing cleared');
+    $view = http_request('GET', $settingsUrl, [], $jar)['body'];
+    ok(str_contains($view, 'The list changed in the meantime') && str_contains($view, 'removes all 3 participant(s)'), 'it says so and shows the new number');
+    // forged confirmations: no count, a wrong count, a non-number
+    foreach ([['confirm_clear' => '1'], ['confirm_clear' => '1', 'confirm_count' => '0'], ['confirm_clear' => '1', 'confirm_count' => 'x'], ['confirm_count' => '3']] as $extra) {
+        $snapshot = json_encode([Surveys::find($id), SurveyInvitations::memberIds($id)]);
+        $r = http_survey_post($jar, $id, $off + $extra, $tab);
+        same(303, $r['status'], 'forged: redirected (asked again) ' . json_encode($extra));
+        same($snapshot, json_encode([Surveys::find($id), SurveyInvitations::memberIds($id)]), 'nothing changed at all (settings and list) after ' . json_encode($extra));
+    }
+    $r = http_survey_post($jar, $id, $off + ['confirm_clear' => '1', 'confirm_count' => '3'], $tab);
+    same($cleared, $r['alert'], 'the right number clears');
+    same([], SurveyInvitations::memberIds($id), 'empty');
+
+    // switching to anonymous is a way of turning it off, too
+    http_survey_post($jar, $id, $on, $tab);
+    $invite($id, 'inv3-g@example.org');
+    $anon = ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'anonymous'];
+    http_survey_post($jar, $id, $anon, $tab);
+    same([true, 'identified', 1], [Surveys::find($id)['invited_only'], Surveys::find($id)['answer_mode'], count(SurveyInvitations::memberIds($id))], 'anonymous: asked first, nothing changed');
+    $r = http_survey_post($jar, $id, $anon + ['confirm_clear' => '1', 'confirm_count' => '1'], $tab);
+    same($cleared, $r['alert'], 'anonymous, confirmed');
+    same([false, 'anonymous', 0], [Surveys::find($id)['invited_only'], Surveys::find($id)['answer_mode'], count(SurveyInvitations::memberIds($id))], 'anonymous, flag off, list empty');
+
+    // no question when it does not turn off: a list prepared while the switch is off, and a change that keeps it on
+    http_survey_post($jar, $id, $off, $tab);
+    $invite($id, 'inv3-h@example.org');
+    $r = http_survey_post($jar, $id, $off, $tab);
+    ok(http_survey_ok($r) && $r['alert'] !== $cleared, 'off already: saving does not touch the list');
+    same(1, count(SurveyInvitations::memberIds($id)), 'list kept');
+    http_survey_post($jar, $id, $on, $tab);
+    $r = http_survey_post($jar, $id, ['status' => 'open'] + $on, $tab);
+    ok(http_survey_ok($r) && $r['alert'] !== $cleared, 'staying on: saved, no question');
+    same([true, 1], [Surveys::find($id)['invited_only'], count(SurveyInvitations::memberIds($id))], 'list kept');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: participant lists are per survey, ordered by name, marked when not registered, search skips invited members, and the changes are audited', function (): void {
+    $creatorId = Members::create('inv4-creator@example.org', false, null, 'Dora Creator', true);
+    test_account_for($creatorId, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    $jar = [];
+    http_login($jar, 'inv4-creator@example.org');
+    $s1 = (int) http_survey_create($jar, 'Lists one', 'identified', false)['id'];
+    $s2 = (int) http_survey_create($jar, 'Lists two', 'identified', false)['id'];
+    $tab = '&tab=settings';
+    $page = static fn (int $surveyId, string $query = ''): string => http_request('GET', '/en/admin/survey-edit?id=' . $surveyId . $tab . $query, [], $jar)['body'];
+    $audit = static fn (string $action, int $target): int => (int) db()->query('SELECT COUNT(*) FROM audit_log WHERE action = ' . db()->quote($action) . ' AND target_id = ' . $target . ' AND actor_member_id = ' . $creatorId)->fetchColumn();
+
+    // added in this order (so the ids rise): Zed first, then Amy; one registered member, one on the other survey
+    http_survey_post($jar, $s1, ['action' => 'add_member', 'name' => 'Zed Zulu', 'email' => 'inv4-zed@example.org'], $tab);
+    http_survey_post($jar, $s1, ['action' => 'add_member', 'name' => 'Amy Alpha', 'email' => 'inv4-amy@example.org'], $tab);
+    http_survey_post($jar, $s2, ['action' => 'add_member', 'name' => 'Ola Other', 'email' => 'inv4-ola@example.org'], $tab);
+    $reg = http_person('inv4-reg@example.org', false);
+    Members::setDisplayName($reg, 'Rita Registered');
+    http_survey_post($jar, $s1, ['action' => 'invite_member', 'member_id' => (string) $reg], $tab);
+    $zed = (int) Members::findByEmail('inv4-zed@example.org')['id'];
+    $amy = (int) Members::findByEmail('inv4-amy@example.org')['id'];
+
+    $one = $page($s1);
+    ok(str_contains($one, 'inv4-amy@example.org') && str_contains($one, 'inv4-zed@example.org') && str_contains($one, 'inv4-reg@example.org'), 'the list shows its three people');
+    ok(!str_contains($one, 'inv4-ola@example.org'), 'and not the person of the other survey');
+    ok(!str_contains($page($s2), 'inv4-zed@example.org'), 'the other survey does not show them either');
+    ok(strpos($one, 'inv4-amy@example.org') < strpos($one, 'inv4-reg@example.org') && strpos($one, 'inv4-reg@example.org') < strpos($one, 'inv4-zed@example.org'), 'ordered by name, not by when they were added');
+    same(2, substr_count($one, 'not registered yet'), 'two of them have no account yet; the registered one is not marked');
+
+    // the member search does not offer people who are invited already, and finds the others
+    ok(str_contains($page($s1, '&q=Amy'), 'No member found who is not invited yet.'), 'an invited member is not offered again');
+    $free = http_person('inv4-free@example.org', false);
+    Members::setDisplayName($free, 'Fred Free');
+    $found = $page($s1, '&q=Fred');
+    ok(str_contains($found, 'Fred Free') && str_contains($found, 'value="' . $free . '"'), 'a member who is not invited is offered');
+    ok(str_contains($page($s2, '&q=Amy'), 'Amy Alpha'), 'and one invited to another survey is offered here');
+
+    // audit: a new member and a changed name leave a trace, an existing member being invited does not create one
+    same(1, $audit('member_created', $zed), 'member_created recorded for the new member');
+    same(0, $audit('member_created', $reg), 'none for a member that existed');
+    same(0, $audit('display_name_changed', $amy), 'no name change yet');
+    http_survey_post($jar, $s1, ['action' => 'rename_member', 'member_id' => (string) $amy, 'name' => 'Amy Alphabet'], $tab);
+    same(1, $audit('display_name_changed', $amy), 'display_name_changed recorded');
+    http_survey_post($jar, $s1, ['action' => 'rename_member', 'member_id' => (string) $amy, 'name' => 'Amy Alphabet'], $tab);
+    same(1, $audit('display_name_changed', $amy), 'an unchanged name is not recorded again');
+    db()->exec('DELETE FROM login_attempts');
+});
+
+/** Send a request and return the open socket without reading the answer (for a request that is expected to wait). */
+function http_request_begin(string $method, string $path, array $form, array $jar)
+{
+    $port = (int) $GLOBALS['ss_http']['port'];
+    $body = http_build_query($form);
+    $lines = [$method . ' ' . $path . ' HTTP/1.0', 'Host: 127.0.0.1:' . $port, 'Connection: close',
+        'Cookie: ' . implode('; ', array_map(static fn ($k, $v): string => $k . '=' . $v, array_keys($jar), $jar)),
+        'Content-Type: application/x-www-form-urlencoded', 'Content-Length: ' . strlen($body)];
+    $socket = fsockopen('127.0.0.1', $port, $errno, $errstr, 5);
+    if ($socket === false) {
+        throw new RuntimeException('Cannot connect to the test server: ' . $errstr);
+    }
+    fwrite($socket, implode("\r\n", $lines) . "\r\n\r\n" . $body);
+    return $socket;
+}
+
+test('HTTP: clearing the participant list re-counts under the survey row lock, with a second connection inviting live in between', function (): void {
+    $creatorId = Members::create('inv5-creator@example.org', false, null, 'Eli Creator', true);
+    test_account_for($creatorId, password_hash(SS_HTTP_PASSWORD, PASSWORD_DEFAULT));
+    $jar = [];
+    http_login($jar, 'inv5-creator@example.org');
+    $id = (int) http_survey_create($jar, 'Live race', 'identified', false)['id'];
+    http_survey_question($jar, $id, 'Any question', false);
+    $tab = '&tab=settings';
+    $path = '/en/admin/survey-edit?id=' . $id . $tab;
+    http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'invited_only' => '1'], $tab);
+    foreach (['inv5-a@example.org', 'inv5-b@example.org'] as $email) {
+        http_survey_post($jar, $id, ['action' => 'add_member', 'name' => 'P ' . $email, 'email' => $email], $tab);
+    }
+    same(2, SurveyInvitations::count($id), 'two on the list');
+    $late = Members::create('inv5-late@example.org', false, null);
+
+    // The administrator confirms "remove the 2 people". At that moment another connection (this one) holds the
+    // survey row, as an invitation being added does, and adds a third person before it lets go.
+    $csrf = http_csrf(http_request('GET', $path, [], $jar)['body']);
+    db()->beginTransaction();
+    db()->prepare('SELECT id FROM surveys WHERE id = ? FOR UPDATE')->execute([$id]);
+    $socket = http_request_begin('POST', $path, ['_csrf' => $csrf, 'action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'confirm_clear' => '1', 'confirm_count' => '2'], $jar);
+    $r = [$socket]; $w = $e = null;
+    same(0, (int) stream_select($r, $w, $e, 1, 500000), 'the confirmation waits for the survey row: no answer while the other connection holds it');
+    // While it waits it must not have started: the rows of the list can still be locked here. (A confirmation that counted
+    // without the lock and had already deleted the rows would hold them, and this lock attempt would time out.)
+    $waitBefore = (string) db()->query('SELECT @@innodb_lock_wait_timeout')->fetchColumn();
+    db()->exec('SET SESSION innodb_lock_wait_timeout = 1');
+    $untouched = false;
+    try {
+        $locked = db()->prepare('SELECT member_id FROM survey_invitations WHERE survey_id = ? FOR UPDATE');
+        $locked->execute([$id]);
+        $untouched = count($locked->fetchAll()) === 2;
+    } catch (PDOException) {
+        $untouched = false;
+    }
+    db()->exec('SET SESSION innodb_lock_wait_timeout = ' . (int) $waitBefore);
+    same(true, $untouched, 'while it waits, the confirmation has not touched the list: its two rows can still be locked here');
+    if ($untouched) {
+        SurveyInvitations::add($id, $late, null);
+        db()->commit();
+    } else {
+        if (db()->inTransaction()) { // (a lock wait timeout may have ended it already)
+            db()->rollBack(); // let the waiting request finish, so that the test can go on and report the rest
+        }
+    }
+    stream_set_timeout($socket, 15);
+    $raw = (string) stream_get_contents($socket);
+    fclose($socket);
+    ok(str_starts_with($raw, 'HTTP/1.0 303') || str_starts_with($raw, 'HTTP/1.1 303'), 'then it answers with a redirect: ' . substr($raw, 0, 12));
+    same([true, 3], [Surveys::find($id)['invited_only'], SurveyInvitations::count($id)], 'nothing was cleared: the list now has 3 and the switch is still on');
+    $view = http_request('GET', $path, [], $jar)['body'];
+    ok(str_contains($view, 'The list changed in the meantime') && str_contains($view, 'removes all 3 participant(s)'), 'and the administrator is asked again, with the new number');
+
+    // confirming the number that is now true goes through
+    $r2 = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'draft', 'answer_mode' => 'identified', 'confirm_clear' => '1', 'confirm_count' => '3'], $tab);
+    same('The settings have been saved and the participant list has been cleared.', $r2['alert'], 'confirmed with 3: cleared');
+    same([false, 0], [Surveys::find($id)['invited_only'], SurveyInvitations::count($id)], 'switch off, list empty');
     db()->exec('DELETE FROM login_attempts');
 });
 

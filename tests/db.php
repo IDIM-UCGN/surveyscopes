@@ -1877,7 +1877,8 @@ test('SurveyPages: order, titles per locale, positions, and what cannot be delet
     same(false, SurveyPages::delete($p3, $other), 'neither can a page of another survey');
     same(true, SurveyPages::delete($p3, $sid), 'an empty page can');
     Questions::delete($qb, $sid);
-    same(true, SurveyPages::delete($p2, $sid), 'also once its questions are gone');
+    same(null, SurveyPages::find($p2, $sid), 'a page whose last question is deleted goes with it (Questions::delete drops empty pages)');
+    same(false, SurveyPages::delete($p2, $sid), 'and deleting it again finds nothing');
     // the last page of a survey stays
     $solo = Surveys::create('en', 'Solo', 'anonymous', false, $owner);
     same(false, SurveyPages::delete(SurveyPages::firstId($solo), $solo), 'the last page of a survey cannot be deleted');
@@ -2092,4 +2093,200 @@ test('the lock guard holds the survey row, as Responses::submit does (no answer 
     db()->commit();
     same(false, $run()['locked_out'] ?? null, 'after the commit it can');
     Surveys::deleteWithoutResponses($sid);
+});
+
+/** The structure of a survey as plain data: pages in order, each with its question ids. */
+function layout_of(int $surveyId): array
+{
+    return array_column(SurveyPages::layout($surveyId), 'questions');
+}
+
+test('page breaks and moving: insertBreakAfter, removeBreak, moveTo/moveBy keep one continuous order, and never touch what an answer means', function (): void {
+    [$sid, $a] = survey_test_open('anonymous', false, 6);
+    Questions::update($a[2], $sid, 3, true);
+    ok(Responses::submit($sid, null, null, 'en', [$a[1] => 'x', $a[4] => 'y', $a[2] => 'z']) !== null, 'answers to questions 2, 3 and 5');
+    $meaning = static function () use ($sid): string {
+        $rows = array_map(static fn (array $q): array => [$q['id'], $q['prompts'], $q['required'], $q['answer_count'], $q['type']], Questions::listForSurvey($sid));
+        usort($rows, static fn (array $x, array $y): int => $x[0] <=> $y[0]);
+        return json_encode($rows);
+    };
+    $before = $meaning();
+    same([$a], layout_of($sid), 'one page, all questions in order');
+
+    // insert
+    $p2 = SurveyPages::insertBreakAfter($sid, $a[1]);
+    ok($p2 !== null, 'a break after the second question');
+    same([[$a[0], $a[1]], [$a[2], $a[3], $a[4], $a[5]]], layout_of($sid), 'the rest of the page moved to a new page');
+    same(null, SurveyPages::insertBreakAfter($sid, $a[1]), 'not again at the same place (it is the last of its page now)');
+    same(null, SurveyPages::insertBreakAfter($sid, $a[5]), 'nor after the very last question');
+    same(null, SurveyPages::insertBreakAfter($sid, 999999), 'nor after a question that does not exist');
+    same(null, SurveyPages::insertBreakAfter($sid, (int) db()->query('SELECT MIN(id) FROM questions WHERE survey_id <> ' . $sid)->fetchColumn()), 'nor after one of another survey');
+    $p3 = SurveyPages::insertBreakAfter($sid, $a[3]);
+    same([[$a[0], $a[1]], [$a[2], $a[3]], [$a[4], $a[5]]], layout_of($sid), 'a second break');
+    SurveyPages::saveTranslation($p2, 'en', 'Middle', 'Intro');
+    SurveyPages::saveTranslation($p3, 'en', 'End', null);
+    same(['en' => 'Middle'], SurveyPages::find($p2, $sid)['titles'], 'the new pages can be named');
+
+    // the numbers are kept tidy: pages 1..n, questions 1..n on their page
+    $tidy = static function () use ($sid): bool {
+        $pages = db()->query('SELECT position FROM survey_pages WHERE survey_id = ' . $sid . ' ORDER BY position, id')->fetchAll(PDO::FETCH_COLUMN);
+        $ok = array_map('intval', $pages) === range(1, count($pages));
+        foreach (SurveyPages::layout($sid) as $page) {
+            $pos = db()->query('SELECT position FROM questions WHERE page_id = ' . $page['id'] . ' ORDER BY position, id')->fetchAll(PDO::FETCH_COLUMN);
+            $ok = $ok && array_map('intval', $pos) === ($page['questions'] === [] ? [] : range(1, count($page['questions'])));
+        }
+        return $ok;
+    };
+    ok($tidy(), 'page numbers 1..n and question numbers 1..n per page');
+
+    // remove
+    same(false, SurveyPages::removeBreak($sid, SurveyPages::firstId($sid)), 'the first page has no break to remove');
+    same(false, SurveyPages::removeBreak($sid, 999999), 'nor does a page that does not exist');
+    same(true, SurveyPages::removeBreak($sid, $p3), 'the last page\'s break can be removed');
+    same([[$a[0], $a[1]], [$a[2], $a[3], $a[4], $a[5]]], layout_of($sid), 'its questions joined the page above, in order');
+    same(null, SurveyPages::find($p3, $sid), 'its page is gone, with its title');
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_page_translations WHERE page_id = ' . $p3)->fetchColumn(), 'and its texts');
+    ok($tidy(), 'still tidy');
+
+    // move
+    same(true, Questions::moveTo($sid, $a[5], 1), 'to the top');
+    same([[$a[5], $a[0], $a[1]], [$a[2], $a[3], $a[4]]], layout_of($sid), 'it joined the first page');
+    same(true, Questions::moveBy($sid, $a[2], -1), 'up over the break');
+    same([[$a[5], $a[0], $a[2], $a[1]], [$a[3], $a[4]]], layout_of($sid), 'the question passed one question, the break stayed where it was');
+    same(true, Questions::moveBy($sid, $a[3], 1), 'down');
+    same([[$a[5], $a[0], $a[2], $a[1]], [$a[4], $a[3]]], layout_of($sid), 'within its page');
+    // exactly at a page break: the question joins the page of the question in front of it
+    same(true, Questions::moveTo($sid, $a[3], 5), 'to the place right behind the last question of page one');
+    same([[$a[5], $a[0], $a[2], $a[1], $a[3]], [$a[4]]], layout_of($sid), 'it joined page one, the page of the question in front of it');
+    same(true, Questions::moveTo($sid, $a[3], 6), 'and to the very end');
+    same([[$a[5], $a[0], $a[2], $a[1]], [$a[4], $a[3]]], layout_of($sid), 'it joined page two');
+    same(true, Questions::moveTo($sid, $a[3], 99), 'a place past the end is the end');
+    same(true, Questions::moveTo($sid, $a[3], 6), 'the same place again is fine');
+    same(true, Questions::moveBy($sid, $a[5], -1), 'up from the first place is a no-op');
+    same(false, Questions::moveTo($sid, 999999, 1), 'an unknown question');
+    ok($tidy(), 'still tidy after moving');
+    same($before, $meaning(), 'inserting, removing and moving changed no wording, required flag, answer count or type');
+    same(3, (int) db()->query('SELECT COUNT(*) FROM answers a JOIN questions q ON q.id = a.question_id WHERE q.survey_id = ' . $sid)->fetchColumn(), 'and the answers are all there');
+
+    // apply() never deletes a page that still has questions (that would cascade): it refuses
+    $layout = SurveyPages::layout($sid);
+    $refusal = null;
+    try {
+        SurveyPages::locked($sid, fn () => SurveyPages::apply($sid, [$layout[0]]));
+    } catch (Throwable $e) {
+        $refusal = $e;
+    }
+    ok($refusal instanceof RuntimeException && !$refusal instanceof PDOException && str_contains($refusal->getMessage(), 'still has questions'), 'a layout without a page that has questions is refused by apply() itself, not by a foreign key');
+    same(2, count(SurveyPages::layout($sid)), 'and nothing was deleted');
+    same(6, Questions::count($sid), 'no question went with it');
+
+    // a page that loses its last question goes with it (but never the only page)
+    same(true, Questions::moveTo($sid, $a[4], 1), 'one more question out of page two');
+    same(true, Questions::moveTo($sid, $a[3], 1), 'and the last one');
+    same([[$a[3], $a[4], $a[5], $a[0], $a[2], $a[1]]], layout_of($sid), 'one page is left');
+    same(1, count(SurveyPages::listForSurvey($sid)), 'the empty page was dropped');
+    same(true, Questions::delete($a[0], $sid), 'an unanswered question can be deleted');
+    same(false, Questions::delete($a[1], $sid), 'an answered one cannot');
+    SurveyPages::insertBreakAfter($sid, $a[3]);
+    same(2, count(SurveyPages::listForSurvey($sid)), 'a page again');
+    foreach (layout_of($sid)[1] as $q) {
+        Questions::delete($q, $sid);
+    }
+    same([$a[4], $a[2], $a[1]], layout_of($sid)[1], 'of the second page only the unanswered question went; the answered ones keep their page');
+    same(2, count(SurveyPages::listForSurvey($sid)), 'so the page stays');
+    db()->exec('DELETE FROM responses');
+    foreach (array_merge(...layout_of($sid)) as $q) {
+        Questions::delete($q, $sid);
+    }
+    same(1, count(SurveyPages::listForSurvey($sid)), 'a survey keeps its one page even with no questions');
+    Surveys::deleteWithoutResponses($sid);
+});
+
+test('the page and order operations hold the survey row lock, as Responses::submit does', function (): void {
+    [$sid, $a] = survey_test_open('anonymous', false, 6);
+    $child = function () use ($sid): ?bool {
+        $proc = proc_open([PHP_BINARY, __DIR__ . '/lock-child.php', (string) $sid], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        fclose($pipes[0]);
+        $line = (string) stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        proc_close($proc);
+        $res = json_decode(trim($line), true);
+        return is_array($res) ? ($res['locked_out'] ?? null) : null;
+    };
+    $ops = [
+        'insertBreakAfter' => fn () => SurveyPages::insertBreakAfter($sid, $a[1]),
+        'moveTo' => fn () => Questions::moveTo($sid, $a[5], 1),
+        'moveBy' => fn () => Questions::moveBy($sid, $a[0], 1),
+        'removeBreak' => fn () => SurveyPages::removeBreak($sid, SurveyPages::layout($sid)[1]['id']),
+        'Questions::delete' => fn () => Questions::delete($a[3], $sid),
+    ];
+    foreach ($ops as $name => $op) {
+        db()->beginTransaction();
+        $op();
+        same(true, $child(), $name . ': a second connection cannot lock the survey while the operation is open');
+        db()->commit();
+        same(false, $child(), $name . ': and can after the commit');
+    }
+    Surveys::deleteWithoutResponses($sid);
+});
+
+test('invited-only (migration 0010): setAccess, the CHECK, the foreign keys and the list operations', function (): void {
+    [$sid] = survey_test_open('anonymous', false);
+    Surveys::setAccess($sid, 'anonymous', false, true);
+    same(false, Surveys::find($sid)['invited_only'], 'an anonymous survey is never invited-only, whatever is asked');
+    Surveys::setAccess($sid, 'identified', false, true);
+    same(true, Surveys::find($sid)['invited_only'], 'an identified one can be');
+    Surveys::setAccess($sid, 'identified', false, false);
+    same(false, Surveys::find($sid)['invited_only'], 'and be switched off');
+    // the table itself refuses what setAccess already prevents
+    Surveys::setAccess($sid, 'anonymous', false, false);
+    foreach (['invited_only = 1' => 'anonymous and invited-only', 'invited_only = 2' => 'a value that is no flag'] as $set => $what) {
+        $refused = false;
+        try {
+            db()->exec('UPDATE surveys SET ' . $set . ' WHERE id = ' . $sid);
+        } catch (PDOException) {
+            $refused = true;
+        }
+        same(true, $refused, 'the CHECK refuses ' . $what);
+    }
+    same(false, Surveys::find($sid)['invited_only'], 'and nothing was stored');
+    // on an identified survey only the range part of the CHECK can refuse a non-flag value
+    Surveys::setAccess($sid, 'identified', false, false);
+    foreach (['invited_only = 2', 'invited_only = -1'] as $set) {
+        $refused = false;
+        try {
+            db()->exec('UPDATE surveys SET ' . $set . ' WHERE id = ' . $sid);
+        } catch (PDOException) {
+            $refused = true;
+        }
+        same(true, $refused, 'the CHECK refuses ' . $set . ' on an identified survey too');
+    }
+    same(false, Surveys::find($sid)['invited_only'], 'and nothing was stored there either');
+
+    // the list: add / remove report what happened; a person is on it once
+    Surveys::setAccess($sid, 'identified', false, true);
+    $owner = survey_test_owner();
+    $inviter = Members::create('inv-db-inviter@example.org', false, null);
+    $guest = Members::create('inv-db-guest@example.org', false, null);
+    same([true, false], [SurveyInvitations::add($sid, $guest, $inviter), SurveyInvitations::add($sid, $guest, $inviter)], 'add: once');
+    same([true, true, false], [SurveyInvitations::isInvited($sid, $guest), SurveyInvitations::count($sid) === 1, SurveyInvitations::isInvited($sid, $inviter)], 'isInvited and count');
+    same([true, false], [SurveyInvitations::remove($sid, $guest), SurveyInvitations::remove($sid, $guest)], 'remove: once');
+    // foreign keys: the survey, a member and the inviter
+    SurveyInvitations::add($sid, $guest, $inviter);
+    $other = Members::create('inv-db-other@example.org', false, null);
+    [$sid2] = survey_test_open('identified', false);
+    SurveyInvitations::add($sid2, $other, null);
+    same(1, SurveyInvitations::clear($sid), 'clear reports how many it removed');
+    same([1, 0], [SurveyInvitations::count($sid2), SurveyInvitations::count($sid)], 'and touches only its own survey');
+    SurveyInvitations::add($sid, $guest, $inviter);
+    db()->prepare('DELETE FROM members WHERE id = ?')->execute([$inviter]);
+    same([$guest], SurveyInvitations::memberIds($sid), 'deleting the inviter keeps the invitation');
+    same(null, db()->query('SELECT invited_by FROM survey_invitations WHERE survey_id = ' . $sid)->fetchColumn() ?: null, 'but forgets who invited');
+    db()->prepare('DELETE FROM members WHERE id = ?')->execute([$guest]);
+    same([], SurveyInvitations::memberIds($sid), 'deleting the member removes the invitation');
+    SurveyInvitations::add($sid, $other, null);
+    Surveys::deleteWithoutResponses($sid);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_invitations WHERE survey_id = ' . $sid)->fetchColumn(), 'deleting the survey removes its invitations');
+    same(1, SurveyInvitations::count($sid2), 'the other survey keeps its list');
+    Surveys::deleteWithoutResponses($sid2);
 });
