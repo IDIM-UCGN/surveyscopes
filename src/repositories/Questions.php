@@ -241,18 +241,23 @@ final class Questions
 
     /**
      * Delete a question of the survey. Returns false, changing nothing, if it has
-     * answers or does not belong to the survey.
+     * answers or does not belong to the survey. RuleInUseException (with the rule ids) if a rule looks at its
+     * answer: that is checked here, under the survey lock, and not left to the foreign key of the rules.
      */
     public static function delete(int $id, int $surveyId): bool
     {
         return SurveyPages::locked($surveyId, static function () use ($id, $surveyId): bool {
+            $using = SurveyRules::usingSource($id, $surveyId);
+            if ($using !== []) {
+                throw new RuleInUseException('survey.rule_source_in_use', $using);
+            }
             try {
                 $stmt = db()->prepare('DELETE FROM questions WHERE id = ? AND survey_id = ?
                     AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.question_id = questions.id)');
                 $stmt->execute([$id, $surveyId]);
                 $deleted = $stmt->rowCount() === 1;
             } catch (PDOException $e) {
-                if ((int) ($e->errorInfo[1] ?? 0) === 1451) { // an answer arrived meanwhile: the foreign key refuses
+                if ((int) ($e->errorInfo[1] ?? 0) === 1451) { // the foreign keys are the backstop (an answer, or a rule written by something that does not take the lock)
                     return false;
                 }
                 throw $e;

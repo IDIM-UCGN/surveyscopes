@@ -151,19 +151,57 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     // ---- the questions tab: every action below changes one thing and posts a handful of fields ----
 
+    // A change of the order that would put a rule's source on the page of its target, or after it, is refused as a whole.
+    $layoutChange = static function (callable $change) use ($back): mixed {
+        try {
+            return $change();
+        } catch (RuleException $e) { // RuleOrderException, or a group with conditions that cannot be merged away
+            $back($e->getMessage());
+        }
+    };
+
     $deleteQuestion = static function (int $qid) use ($id, $urlFor, &$self, $back): never {
         $gone = Questions::find($qid, $id);
         $self = $urlFor('questions');
-        if ($gone !== null && Questions::delete($qid, $id)) {
-            $back(null, 'survey.question_deleted');
+        try {
+            if ($gone !== null && Questions::delete($qid, $id)) {
+                $back(null, 'survey.question_deleted');
+            }
+        } catch (RuleInUseException $e) {
+            $back($e->getMessage()); // a rule looks at its answer: remove the rule first
         }
         $back('survey.question_not_deleted'); // it has answers, or it is not a question of this survey
+    };
+    // Where a rule panel is shown: the page card (#page-<id>), or the open question (#q-<id>).
+    $ruleUrl = static fn (string $kind, int $targetId, ?int $source = null): string => $kind === 'page'
+        ? $urlFor('questions') . '&rule=p:' . $targetId . ($source !== null ? '&source=' . $source : '') . '#page-' . $targetId . '-rules'
+        : $urlFor('questions', $targetId) . '&rule=q:' . $targetId . ($source !== null ? '&source=' . $source : '') . '#q-' . $targetId;
+    $deleteRule = static function (int $ruleId) use ($id, $ruleUrl, &$self, $back): never {
+        $found = null;
+        foreach (SurveyRules::listForSurvey($id) as $candidate) {
+            if ($candidate['id'] === $ruleId) {
+                $found = $candidate;
+            }
+        }
+        if ($found === null) {
+            $back('survey.rule_not_found');
+        }
+        $self = $found['target_page_id'] !== null ? $ruleUrl('page', $found['target_page_id']) : $ruleUrl('question', $found['target_question_id']);
+        try {
+            SurveyRules::delete($id, $ruleId) ? $back(null, 'survey.rule_removed') : $back('survey.rule_not_found');
+        } catch (AnswersLockedException) {
+            $back('survey.rule_locked');
+        }
     };
     $deleteOption = static function (int $qid, int $optionId) use ($id, $urlFor, &$self, $back): never {
         $q = Questions::find($qid, $id);
         $self = $urlFor('questions', $qid, null, '#q-' . $qid);
-        if ($q !== null && QuestionOptions::delete($optionId, $qid)) {
-            $back(null, 'survey.option_deleted');
+        try {
+            if ($q !== null && QuestionOptions::delete($optionId, $qid)) {
+                $back(null, 'survey.option_deleted');
+            }
+        } catch (RuleInUseException $e) {
+            $back($e->getMessage()); // a rule compares the question with it: remove the rule first
         }
         $back('survey.option_not_deleted'); // it has been chosen in an answer, or it is not an option of this question
     };
@@ -171,31 +209,81 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($action === 'list_action') {
         // The buttons of the list (page breaks, up/down, delete) all belong to one small form; the browser sends only
         // the button that was pressed: act=<what>:<id>[:<id>].
-        if (preg_match('/\A(break_after|break_remove|move_up|move_down|delete_question|delete_option):(\d{1,10})(?::(\d{1,10}))?\z/', $field('act'), $m) !== 1) {
+        if (preg_match('/\A(break_after|break_remove|move_up|move_down|delete_question|delete_option|delete_rule):(\d{1,10})(?::(\d{1,10}))?\z/', $field('act'), $m) !== 1) {
             $back('survey.invalid_action');
         }
         [, $what, $first] = $m;
         $first = (int) $first;
         $self = $urlFor('questions');
         if ($what === 'break_after') {
-            $newPage = SurveyPages::insertBreakAfter($id, $first);
+            $newPage = $layoutChange(static fn (): ?int => SurveyPages::insertBreakAfter($id, $first));
             if ($newPage === null) {
                 $back('survey.break_not_inserted');
             }
             $back(null, 'survey.break_added', to: $urlFor('questions', null, $newPage, '#page-' . $newPage)); // open its title form
         }
         if ($what === 'break_remove') {
-            SurveyPages::removeBreak($id, $first) ? $back(null, 'survey.break_removed') : $back('survey.break_not_removed');
+            $layoutChange(static fn (): bool => SurveyPages::removeBreak($id, $first)) ? $back(null, 'survey.break_removed') : $back('survey.break_not_removed');
         }
         if ($what === 'move_up' || $what === 'move_down') {
-            Questions::moveBy($id, $first, $what === 'move_up' ? -1 : 1)
+            $layoutChange(static fn (): bool => Questions::moveBy($id, $first, $what === 'move_up' ? -1 : 1))
                 ? $back(null, 'survey.question_moved', to: $urlFor('questions', null, null, '#q-' . $first))
                 : $back('survey.question_not_moved');
         }
         if ($what === 'delete_question') {
             $deleteQuestion($first);
         }
+        if ($what === 'delete_rule') {
+            $deleteRule($first);
+        }
         $deleteOption($first, isset($m[3]) ? (int) $m[3] : 0);
+    }
+
+    if ($action === 'delete_rule') { // the same, posted on its own
+        $deleteRule((int) $idField('rule_id'));
+    }
+
+    // One condition added, or one changed: a handful of fields, scoped to one target (p:<page id> or q:<question id>).
+    if ($action === 'add_rule' || $action === 'save_rule') {
+        $requireEnd();
+        if ($action === 'add_rule') {
+            if (preg_match('/\A([pq]):([1-9][0-9]{0,9})\z/', $field('target'), $tm) !== 1 || $idField('source') === null) {
+                $back('survey.invalid_action');
+            }
+            [$kind, $targetId] = [$tm[1] === 'p' ? 'page' : 'question', (int) $tm[2]];
+        } else {
+            $rule = null;
+            foreach (SurveyRules::listForSurvey($id) as $candidate) {
+                if ($candidate['id'] === $idField('rule_id')) {
+                    $rule = $candidate;
+                }
+            }
+            if ($rule === null) {
+                $back('survey.rule_not_found');
+            }
+            [$kind, $targetId] = $rule['target_page_id'] !== null ? ['page', $rule['target_page_id']] : ['question', $rule['target_question_id']];
+        }
+        $self = $ruleUrl($kind, $targetId);
+        $operator = $field('operator');
+        $value = $field('value') === '' ? null : mb_substr($field('value'), 0, 64, 'UTF-8');
+        try {
+            if ($action === 'add_rule') {
+                $set = $field('set');
+                $groups = array_column(SurveyRules::forTarget(SurveyRules::listForSurvey($id), $kind, $targetId), 'group_no');
+                $groupNo = $set === 'new' ? ($groups === [] ? 1 : max($groups) + 1) : (ctype_digit($set) && strlen($set) <= 2 ? (int) $set : 0);
+                SurveyRules::add($id, $kind, $targetId, $groupNo, (int) $idField('source'), $operator, $value);
+                $back(null, 'survey.rule_added');
+            }
+            $set = $field('set');
+            if (!SurveyRules::update($id, $rule['id'], ctype_digit($set) && strlen($set) <= 2 ? (int) $set : 0, $operator, $value)) {
+                $back('survey.rule_not_found');
+            }
+            $back(null, 'survey.rule_saved');
+        } catch (AnswersLockedException) {
+            $back('survey.rule_locked');
+        } catch (RuleException $e) {
+            $back($e->getMessage());
+        }
     }
 
     if ($action === 'delete_question') { // the same, posted on its own
@@ -209,7 +297,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $back('survey.invalid_action');
         }
         $self = $urlFor('questions', null, null, '#q-' . $q['id']);
-        Questions::moveTo($id, $q['id'], (int) $to) ? $back(null, 'survey.question_moved') : $back('survey.question_not_moved');
+        $layoutChange(static fn (): bool => Questions::moveTo($id, $q['id'], (int) $to)) ? $back(null, 'survey.question_moved') : $back('survey.question_not_moved');
     }
 
     if ($action === 'save_question') { // wording (in the language being edited) and required flag of one question
@@ -480,6 +568,9 @@ $surveyPages = SurveyPages::listForSurvey($id);
 $allQuestions = Questions::listForSurvey($id);
 $editInput = $idParam('edit');
 $editQuestion = $editInput !== null ? Questions::find($editInput, $id) : null;
+// Rules: all of the survey, and the panel that is open (?rule=p:<page id> or q:<question id>, ?source=<question id> is its second step).
+$rules = SurveyRules::listForSurvey($id);
+$ruleOpen = is_string($_GET['rule'] ?? null) && preg_match('/\A([pq]):([1-9][0-9]{0,9})\z/', $_GET['rule'], $rm) === 1 ? [$rm[1] === 'p' ? 'page' : 'question', (int) $rm[2]] : null;
 // Settings tab: the invitation list and a member search to invite more people (?q=).
 $invitations = $tab === 'settings' ? SurveyInvitations::listForSurvey($id) : [];
 $memberSearch = $tab === 'settings' && is_string($_GET['q'] ?? null) ? mb_substr(trim((string) $_GET['q']), 0, 100, 'UTF-8') : '';
@@ -510,6 +601,9 @@ render('admin/survey-edit', [
     'allQuestions' => $allQuestions,
     'editQuestion' => $editQuestion,
     'editPageId' => $idParam('edit_page'),
+    'rules' => $rules,
+    'ruleOpen' => $ruleOpen,
+    'ruleSource' => $idParam('source'),
     'typedQuestion' => $typedQuestion,
     'typedAdd' => $typedAdd,
     'urlFor' => $urlFor,

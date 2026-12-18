@@ -7,6 +7,7 @@ declare(strict_types=1);
  * @var string $title @var string $translationDescription
  * @var list<array> $surveyPages @var list<array> $allQuestions (all questions, in order) @var ?array $editQuestion (the one whose form is open)
  * @var ?int $editPageId @var ?array $typedQuestion @var ?array $typedAdd @var Closure $urlFor
+ * @var list<array> $rules (all conditions of the survey) @var ?array $ruleOpen ([kind, id] of the open conditions panel) @var ?int $ruleSource
  * @var ?string $error @var ?string $notice
  * @var list<array> $invitations @var string $memberSearch @var list<array> $searchResults
  * @var ?array $pendingClear (the settings change waiting for the participant list to be cleared)
@@ -245,6 +246,9 @@ $pageHeading = static function (array $p, int $index) use ($locale, $default): s
     <section class="card mb-3" id="page-<?= $pid ?>" aria-labelledby="page-heading-<?= $pid ?>">
         <div class="card-header d-flex flex-wrap align-items-center gap-2">
             <h2 class="h6 fw-semibold mb-0 me-auto" id="page-heading-<?= $pid ?>"><?= t('survey.page_untitled', ['{number}' => (string) ($pi + 1)]) ?><?= isset($surveyPage['titles'][$locale]) || isset($surveyPage['titles'][$default]) ? ' · ' . e($pageHeading($surveyPage, $pi)) : '' ?></h2>
+<?php if (SurveyRules::forTarget($rules, 'page', $pid) !== []): ?>
+            <span class="badge text-bg-light border"><?= t('survey.rule_badge') ?></span>
+<?php endif; ?>
 <?php if ($pi > 0): ?>
             <button class="btn btn-sm btn-outline-secondary" type="submit" form="actions" name="act" value="break_remove:<?= $pid ?>" title="<?= t('survey.break_remove_help') ?>"><?= t('survey.break_remove') ?></button>
 <?php endif; ?>
@@ -268,6 +272,7 @@ $pageHeading = static function (array $p, int $index) use ($locale, $default): s
                 <button class="btn btn-sm btn-primary" type="submit"><?= t('members.save') ?></button>
             </form>
         </details>
+<?php $rkKind = 'page'; $rkTarget = $pid; require __DIR__ . '/../partials/survey-rules-editor.php'; ?>
         <ul class="list-group list-group-flush">
 <?php foreach ($onPage as $qi => $q): $qid = (int) $q['id']; $answered = $q['answer_count'] > 0; $isEdit = $editQuestion !== null && $editQuestion['id'] === $qid; ?>
             <li class="list-group-item" id="q-<?= $qid ?>">
@@ -281,6 +286,9 @@ $pageHeading = static function (array $p, int $index) use ($locale, $default): s
 <?php endif; ?>
 <?php if ($answered): ?>
                         <span class="badge text-bg-info"><?= t('survey.answer_badge', ['{count}' => (string) $q['answer_count']]) ?></span>
+<?php endif; ?>
+<?php if (SurveyRules::forTarget($rules, 'question', $qid) !== []): ?>
+                        <span class="badge text-bg-light border"><?= t('survey.rule_badge') ?></span>
 <?php endif; ?>
                     </span>
                     <button class="btn btn-sm btn-outline-secondary" type="submit" form="actions" name="act" value="move_up:<?= $qid ?>"<?= $q['number'] === 1 ? ' disabled' : '' ?>><?= t('survey.move_up') ?></button>
@@ -329,6 +337,7 @@ $pageHeading = static function (array $p, int $index) use ($locale, $default): s
                     </div>
                     <div class="col-auto"><button class="btn btn-sm btn-outline-secondary" type="submit"><?= t('survey.move_question') ?></button></div>
                 </form>
+<?php $rkKind = 'question'; $rkTarget = $qid; require __DIR__ . '/../partials/survey-rules-editor.php'; ?>
 <?php if (in_array($q['type'], Questions::CHOICE_TYPES, true)): ?>
                 <h3 class="h6"><?= t('survey.options') ?></h3>
 <?php if ($q['options'] === []): ?>

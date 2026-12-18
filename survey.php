@@ -71,14 +71,29 @@ $shown = array_map(static fn (array $q): array => $q + ['prompt' => $inLocale($q
 foreach ($shown as $i => $q) {
     $shown[$i]['options'] = array_map(static fn (array $o): array => $o + ['label' => $inLocale($o['labels']) ?: $o['key']], $q['options']);
 }
+// Rules: which pages (question groups) and questions apply only under a condition. Everything is on the one
+// screen, so a conditional page or question carries a note in words; what applies is decided on submit
+// (survey_validate_with_rules()). A conditional question never gets the browser's "required" (it may not apply).
+$rules = SurveyRules::listForSurvey($survey['id']);
+$shownById = array_column($shown, null, 'id');
 // The pages with their questions, in order; a page without questions is left out.
 $surveyPages = [];
 foreach (SurveyPages::listForSurvey($survey['id']) as $p) {
     $onPage = array_values(array_filter($shown, static fn (array $q): bool => $q['page_id'] === $p['id']));
     if ($onPage !== []) {
-        $surveyPages[] = ['id' => $p['id'], 'title' => $inLocale($p['titles']), 'intro' => $inLocale($p['intros']), 'questions' => $onPage];
+        $pageNote = survey_rules_describe(SurveyRules::forTarget($rules, 'page', $p['id']), $shownById);
+        foreach ($onPage as $i => $q) {
+            $ownNote = survey_rules_describe(SurveyRules::forTarget($rules, 'question', $q['id']), $shownById);
+            $onPage[$i]['conditional'] = $pageNote !== '' || $ownNote !== '';
+            $onPage[$i]['note'] = $ownNote === '' ? '' : tr($q['required'] ? 'survey.rule_applies_required' : 'survey.rule_applies', ['{condition}' => $ownNote]);
+        }
+        $pageHasRequired = in_array(true, array_column($onPage, 'required'), true);
+        $surveyPages[] = ['id' => $p['id'], 'title' => $inLocale($p['titles']), 'intro' => $inLocale($p['intros']), 'questions' => $onPage,
+            'note' => $pageNote === '' ? '' : tr($pageHasRequired ? 'survey.rule_page_applies_required' : 'survey.rule_applies', ['{condition}' => $pageNote])];
     }
 }
+// The same pages with their raw questions (options by key), what the rules are evaluated against.
+$rulePages = array_map(static fn (array $p): array => ['id' => $p['id'], 'questions' => array_values(array_filter($questions, static fn (array $q): bool => $q['page_id'] === $p['id']))], $surveyPages);
 $page += [
     'pageTitle' => $text['title'],
     'pageDescription' => $text['description'],
@@ -132,7 +147,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit;
     }
 
-    $result = survey_validate_answers($questions, is_array($_POST['q'] ?? null) ? $_POST['q'] : []);
+    // Only what applies to this respondent is asked: a page or question whose rules do not allow it is not
+    // required, not validated, and whatever was sent for it is dropped (never stored).
+    $result = survey_validate_with_rules($rulePages, $rules, is_array($_POST['q'] ?? null) ? $_POST['q'] : []);
     $error = survey_first_error($result['errors']);
     if ($error !== null) {
         // Shown again with what was typed (no redirect: visitors of anonymous surveys have no session to carry it).
