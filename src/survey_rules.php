@@ -166,26 +166,100 @@ function survey_validate_with_rules(array $pages, array $rules, array $given): a
 }
 
 /**
- * The rules of one target in words, for the note the respondent reads ("“Q” is “Yes” and …, or …"), in the
- * display language. Plain text: escape it where it is printed. '' if there are no rules.
+ * The pages the respondent walks through: those with at least one question that was asked, in order. A page
+ * whose questions are all hidden (by its own rule or by the rules of each question) is skipped, not shown empty.
+ * This only reads what survey_validate_with_rules() already decided ('asked'); it decides nothing itself.
  *
- * @param list<array> $rules the rules of one target
- * @param array<int, array> $shownById the questions with 'prompt' and, for choices, options with 'key' and 'label'
+ * @param list<array{id: int, questions: list<array>}> $pages the pages in order, each with its questions
+ * @param array<int, bool> $asked question id => whether it was asked (from survey_validate_with_rules())
+ * @return list<int> page ids on the path, in order
  */
-function survey_rules_describe(array $rules, array $shownById): string
+function survey_pages_on_path(array $pages, array $asked): array
 {
-    $groups = [];
-    foreach ($rules as $rule) {
-        $question = $shownById[(int) $rule['source_question_id']] ?? ['prompt' => '', 'options' => []];
-        $value = (string) ($rule['value'] ?? '');
-        foreach ($question['options'] as $option) {
-            if ($option['key'] === $value) {
-                $value = (string) $option['label'];
+    $path = [];
+    foreach ($pages as $page) {
+        foreach ($page['questions'] as $q) {
+            if ($asked[(int) $q['id']] ?? false) {
+                $path[] = (int) $page['id'];
+                break;
             }
         }
-        $groups[(int) $rule['group_no']][] = tr('survey.rule_cond_' . $rule['operator'], ['{question}' => (string) $question['prompt'], '{value}' => $value]);
     }
-    ksort($groups);
-    $parts = array_map(static fn (array $conditions): string => implode(tr('survey.rule_and'), $conditions), array_values($groups));
-    return implode(tr('survey.rule_or'), $parts);
+    return $path;
+}
+
+/**
+ * Where the respondent is on the path and how long it can still be: "Page N of M" if the length is fixed,
+ * "Page N of up to M" if it is not. N counts the path pages up to and including the current one. Each later
+ * page is *decided visible* (a question of it is asked now, and every rule that applies to it, its own or its
+ * page's, has its source on a page before the current one, so the answer is known), or *undecided* (not
+ * decided visible, and some rule that applies to it has its source on the current page or a later one: the
+ * current page is still being answered, so its answers do not count yet), or hidden. min = N + decided visible, max = min + undecided.
+ * Pure: it reads the layout, the rules and the walk's 'asked' map, and decides no visibility of its own.
+ *
+ * @param list<array{id: int, questions: list<array>}> $pages
+ * @param list<array> $rules
+ * @param array<int, bool> $asked question id => whether it was asked
+ * @return array{n: int, min: int, max: int} n is 0 if the current page is not on the layout
+ */
+function survey_path_estimate(array $pages, array $rules, array $asked, int $currentPageId): array
+{
+    $index = [];
+    $pageOfQuestion = [];
+    foreach ($pages as $i => $page) {
+        $index[(int) $page['id']] = $i;
+        foreach ($page['questions'] as $q) {
+            $pageOfQuestion[(int) $q['id']] = $i;
+        }
+    }
+    if (!isset($index[$currentPageId])) {
+        return ['n' => 0, 'min' => 0, 'max' => 0];
+    }
+    $now = $index[$currentPageId];
+    $n = 0;
+    foreach (survey_pages_on_path($pages, $asked) as $id) {
+        if ($index[$id] <= $now) {
+            $n++;
+        }
+    }
+    // does a rule have its source on the current page or later? (not answered yet; an unknown source counts as not yet answered)
+    $late = static fn (array $rule): bool => ($pageOfQuestion[(int) $rule['source_question_id']] ?? PHP_INT_MAX) >= $now;
+    $lateOnPage = [];   // page index => a rule of the page, or of one of its questions, looks at a page not answered yet
+    $lateOnQuestion = []; // question id => the same for the question's own rules
+    $lateOnPageRule = []; // page index => the page's own rules look at a page not answered yet
+    foreach ($rules as $rule) {
+        if ($rule['target_page_id'] !== null) {
+            $i = $index[(int) $rule['target_page_id']] ?? null;
+            if ($i !== null && $late($rule)) {
+                $lateOnPageRule[$i] = true;
+                $lateOnPage[$i] = true;
+            }
+        } else {
+            $qid = (int) $rule['target_question_id'];
+            if (isset($pageOfQuestion[$qid]) && $late($rule)) {
+                $lateOnQuestion[$qid] = true;
+                $lateOnPage[$pageOfQuestion[$qid]] = true;
+            }
+        }
+    }
+    $decided = 0;
+    $undecided = 0;
+    foreach ($pages as $i => $page) {
+        if ($i <= $now) {
+            continue;
+        }
+        $sure = false;
+        foreach ($page['questions'] as $q) {
+            if (($asked[(int) $q['id']] ?? false) && !isset($lateOnPageRule[$i]) && !isset($lateOnQuestion[(int) $q['id']])) {
+                $sure = true;
+                break;
+            }
+        }
+        if ($sure) {
+            $decided++;
+        } elseif (isset($lateOnPage[$i])) {
+            $undecided++;
+        }
+    }
+    return ['n' => $n, 'min' => $n + $decided, 'max' => $n + $decided + $undecided];
 }

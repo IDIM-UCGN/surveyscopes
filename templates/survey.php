@@ -3,13 +3,16 @@
 declare(strict_types=1);
 
 /**
- * @var string $state 'intro', 'form', 'thanks', 'already', 'not_invited' or 'unavailable'
+ * @var string $state 'intro', 'form' (every page on one screen), 'step' (one page of a paged survey), 'review' (its last step), 'thanks', 'already', 'not_invited' or 'unavailable'
  * @var array $survey @var array{title: string, description: string} $text @var list<array> $questions
  * @var bool $identified @var ?string $fallbackLocale @var ?string $mixedLanguage @var string $action @var array<int, string> $values
  * @var ?string $error @var ?string $formToken (anonymous surveys only)
  * @var list<array> $surveyPages pages that have questions: id, title, intro, questions (with prompt and options)
  * @var array<int, string> $fieldErrors question id => message key
  * @var string $startUrl (state 'intro') the address that leads to the questions
+ * @var ?string $notice a warning above the questions (a restart) @var ?string $stateField (paged) the signed state
+ * @var ?array{n: int, min: int, max: int, first: bool, last: bool} $stepView (state 'step') where the respondent is on the path
+ * @var ?list<array> $review (state 'review') the pages on the path: id, n, title, items (prompt, lines)
  */
 // What partials/survey-progress.php shows: one step per page; $current is the page being answered, or null
 // while all pages are on this one screen.
@@ -59,11 +62,16 @@ $current = null;
 <?php endif; ?>
         <p class="small text-body-secondary mb-4"><?= t($identified ? 'survey.mode_identified' : 'survey.mode_anonymous') ?></p>
 <?php if ($state !== 'intro'): ?>
+<?php if ($notice !== null): ?>
+        <div class="alert alert-warning" role="status"><?= t($notice) ?></div>
+<?php endif; ?>
 <?php if ($error !== null): ?>
         <div class="alert alert-danger" role="alert"><?= t($error) ?></div>
 <?php endif; ?>
 <?php if ($questions === []): ?>
         <p><?= t('survey.no_questions_public') ?></p>
+<?php elseif ($state === 'step' || $state === 'review'): ?>
+<?php require __DIR__ . '/partials/survey-step.php'; ?>
 <?php else: ?>
 <?php require __DIR__ . '/partials/survey-progress.php'; ?>
         <form method="post" action="<?= e($action) ?>">
@@ -82,9 +90,6 @@ $current = null;
 <?php endif; ?>
 <?php if ($surveyPage['intro'] !== ''): ?>
                 <p class="survey-page-intro"><?= nl2br(e($surveyPage['intro'])) ?></p>
-<?php endif; ?>
-<?php if ($surveyPage['note'] !== ''): ?>
-                <p class="form-text mb-3"><?= e($surveyPage['note']) ?></p>
 <?php endif; ?>
 <?php foreach ($surveyPage['questions'] as $q): ?>
 <?php require __DIR__ . '/partials/question.php'; ?>

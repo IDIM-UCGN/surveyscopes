@@ -73,6 +73,8 @@ require __DIR__ . '/audit.php';
 require __DIR__ . '/surveys.php';
 require __DIR__ . '/survey_answers.php';
 require __DIR__ . '/survey_rules.php';
+require __DIR__ . '/survey_state.php';
+require __DIR__ . '/survey_flow.php';
 require __DIR__ . '/admin_search.php';
 
 $GLOBALS['ss_config'] = load_config(SS_ROOT . '/config');
