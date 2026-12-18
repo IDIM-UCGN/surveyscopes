@@ -35,6 +35,8 @@ final class RuleOrderException extends RuleException
  *    (add(), update(), and assertOrder(), which every change of the layout calls through SurveyPages::apply());
  *  - the operator belongs to the type of the source question, and the value is an option key of it, or a whole number;
  *  - at most RULES_PER_TARGET rules per target and RULES_PER_SURVEY per survey, no rule twice;
+ *  - the source question is required (maintainer decision, 18.12.2026): a condition never looks at an
+ *    unanswered question, and Questions::setRequired()/update() keep a source from becoming optional;
  *  - a rule of a target that already has answers cannot be added, changed or removed (AnswersLockedException):
  *    it changes who is asked, so it would change what the recorded answers mean.
  * Everything that reads the layout and then writes runs inside SurveyPages::locked(), the survey row lock
@@ -97,6 +99,9 @@ final class SurveyRules
             }
             $value = self::checkCondition($source, $operator, $value);
             self::assertEarlier($layout, $sourceId, $kind, $targetId);
+            if (!$source['required']) { // checked after the order and the condition, so those errors are named first
+                throw new RuleException('survey.rule_source_not_required');
+            }
             self::assertNotLocked($kind, $targetId);
 
             $existing = self::listForSurvey($surveyId);

@@ -3163,7 +3163,7 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
         return $q;
     };
     $choice = $make($id, 'single_choice', $p1, 'Choice', true, ['yes', 'no']);
-    $age = $make($id, 'integer', $p1, 'Age', false);
+    $age = $make($id, 'integer', $p1, 'Age', true); // a source of rules must be required
     $detail = $make($id, 'text', $p2, 'Detail', true);
     $always = $make($id, 'text', $p3, 'Always', true);
     $adult = $make($id, 'text', $p3, 'Adult', true);

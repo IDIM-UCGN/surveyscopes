@@ -541,6 +541,9 @@ return [
     'survey.not_invited' => 'Diese Umfrage ist nur für eingeladene Teilnehmende geöffnet. Wenn Sie eingeladen wurden, melden Sie sich mit der E-Mail-Adresse an, für die die Einladung gilt.',
     'search.submit' => 'Suchen',
 
+    'survey.rule_source_not_required' => 'Eine Bedingung kann nur auf eine Pflichtfrage verweisen. Machen Sie diese Frage zuerst zur Pflichtfrage.',
+    'survey.rule_source_must_stay_required' => 'An dieser Frage hängen Bedingungen, daher muss sie Pflicht bleiben. Entfernen Sie zuerst diese Bedingungen.',
+
     '404.title' => 'Seite nicht gefunden',
     '404.text' => 'Die gesuchte Seite existiert nicht oder wurde verschoben.',
     '404.back' => 'Zur Startseite',

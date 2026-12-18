@@ -178,12 +178,29 @@ final class Questions
             }
             if (((int) $current === 1) !== $required) {
                 self::assertUnanswered($id);
+                self::assertNotRuleSource($id, $required);
                 db()->prepare('UPDATE questions SET required = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
                     ->execute([$required ? 1 : 0, db_now(), $id, $surveyId]);
             }
             return true;
         });
     }
+    /**
+     * A question that rules look at stays required (see SurveyRules): making it optional is refused with
+     * RuleException('survey.rule_source_must_stay_required') while a rule uses it as its source.
+     */
+    private static function assertNotRuleSource(int $id, bool $required): void
+    {
+        if ($required) {
+            return;
+        }
+        $stmt = db()->prepare('SELECT 1 FROM survey_rules WHERE source_question_id = ? LIMIT 1');
+        $stmt->execute([$id]);
+        if ($stmt->fetchColumn() !== false) {
+            throw new RuleException('survey.rule_source_must_stay_required');
+        }
+    }
+
     public static function update(int $id, int $surveyId, int $position, bool $required): bool
     {
         return (bool) self::withSurveyLock($id, static function () use ($id, $surveyId, $position, $required): bool {
@@ -195,6 +212,7 @@ final class Questions
             }
             if (((int) $current === 1) !== $required) {
                 self::assertUnanswered($id);
+                self::assertNotRuleSource($id, $required);
             }
             db()->prepare('UPDATE questions SET position = ?, required = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
                 ->execute([max(0, min(self::POSITION_MAX, $position)), $required ? 1 : 0, db_now(), $id, $surveyId]);

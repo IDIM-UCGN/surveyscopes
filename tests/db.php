@@ -2306,8 +2306,9 @@ function rules_test_survey(string $mode = 'anonymous'): array
     $p1 = SurveyPages::firstId($sid);
     $p2 = SurveyPages::create($sid, 2);
     $p3 = SurveyPages::create($sid, 3);
-    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($sid): int {
-        $q = Questions::create($sid, Questions::nextPosition($sid, $page), false, $type, $page);
+    // Questions on the first page are the sources of the rules in these tests, and a source must be required.
+    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($sid, $p1): int {
+        $q = Questions::create($sid, Questions::nextPosition($sid, $page), $page === $p1, $type, $page);
         Questions::savePrompt($q, 'en', $prompt);
         foreach ($keys as $i => $key) {
             $o = QuestionOptions::add($q, $key, $i + 1);
@@ -2517,6 +2518,7 @@ test('SurveyRules: a target with answers is locked; a source with answers is not
 
 test('SurveyRules: layout changes that would break the order are refused and rolled back', function (): void {
     $s = rules_test_survey();
+    Questions::setRequired($s['text2'], $s['survey'], true); // the source of a rule below must be required
     SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
     SurveyRules::add($s['survey'], 'question', $s['text3'], 1, $s['text2'], 'answered', null);
     $before = layout_of($s['survey']);
@@ -2575,6 +2577,7 @@ test('SurveyRules: a source question and an option used by a rule cannot be dele
 
 test('rules end to end: the questions asked are the questions stored', function (): void {
     $s = rules_test_survey();
+    Questions::setRequired($s['multi'], $s['survey'], false); // not a source here, and left unanswered below
     SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
     SurveyRules::add($s['survey'], 'page', $s['p3'], 1, $s['number'], 'gte', '18');
     $pages = [];
@@ -2591,4 +2594,32 @@ test('rules end to end: the questions asked are the questions stored', function 
     $id = Responses::submit($s['survey'], null, null, 'en', array_filter($r['answers'], static fn ($v) => $v !== null && $v !== ''));
     ok($id !== null, 'stored');
     Surveys::deleteWithoutResponses($s['survey']);
+});
+
+test('SurveyRules: a source question must be required, and stays required while rules use it', function (): void {
+    $s = rules_test_survey();
+    $key = static function (callable $fn): ?string {
+        try {
+            $fn();
+        } catch (RuleException $e) {
+            return $e->getMessage();
+        }
+        return null;
+    };
+    // text2 (page 2) is optional: a rule on page 3 may not look at it
+    same('survey.rule_source_not_required', $key(fn () => SurveyRules::add($s['survey'], 'page', $s['p3'], 1, $s['text2'], 'answered', null)), 'an optional source is refused');
+    same(0, count(SurveyRules::listForSurvey($s['survey'])), 'nothing stored');
+    ok(Questions::setRequired($s['text2'], $s['survey'], true), 'made required');
+    ok(SurveyRules::add($s['survey'], 'page', $s['p3'], 1, $s['text2'], 'answered', null) > 0, 'then the rule is accepted');
+    // while the rule uses it, the source cannot become optional, by either write path
+    same('survey.rule_source_must_stay_required', $key(fn () => Questions::setRequired($s['text2'], $s['survey'], false)), 'setRequired(false) refused');
+    same('survey.rule_source_must_stay_required', $key(fn () => Questions::update($s['text2'], $s['survey'], 1, false)), 'update(..., false) refused');
+    same(true, Questions::find($s['text2'], $s['survey'])['required'], 'still required');
+    ok(Questions::setRequired($s['text2'], $s['survey'], true), 'saving it required again is fine');
+    // once the rule is gone it may become optional
+    foreach (SurveyRules::listForSurvey($s['survey']) as $r) {
+        SurveyRules::delete($s['survey'], (int) $r['id']);
+    }
+    ok(Questions::setRequired($s['text2'], $s['survey'], false), 'no rule left: may become optional');
+    same(false, Questions::find($s['text2'], $s['survey'])['required'], 'optional now');
 });

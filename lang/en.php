@@ -541,6 +541,9 @@ return [
     'survey.not_invited' => 'This survey is only open to invited participants. If you were invited, sign in with the e-mail address the invitation was for.',
     'search.submit' => 'Search',
 
+    'survey.rule_source_not_required' => 'A condition can only look at a required question. Make that question required first.',
+    'survey.rule_source_must_stay_required' => 'Conditions look at this question, so it must stay required. Remove those conditions first.',
+
     '404.title' => 'Page not found',
     '404.text' => 'The page you are looking for does not exist or has been moved.',
     '404.back' => 'Back to the home page',

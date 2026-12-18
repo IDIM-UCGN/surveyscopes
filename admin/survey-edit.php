@@ -330,6 +330,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($e instanceof AnswersLockedException) { // a question with answers: wording and required flag are locked; nothing was saved
                 $back('survey.question_locked');
             }
+            if ($e instanceof RuleException) { // a question that conditions look at stays required; nothing was saved
+                $back($e->getMessage(), old: ['id' => $id, 'question' => $typed]);
+            }
             throw $e;
         }
         $back(null);
