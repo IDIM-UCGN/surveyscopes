@@ -188,14 +188,26 @@ final class QuestionOptions
     }
 
     /**
-     * Delete an option of the question. Returns false, changing nothing, if an answer has chosen it
-     * or it is not an option of the question.
+     * Delete an option of the question. Returns false, changing nothing, if an answer has chosen it or it is not an
+     * option of the question. RuleInUseException (with the rule ids) if a rule compares the question with it. Runs under
+     * the survey lock, as SurveyRules::add() does: a rule naming the option cannot be written between the check and the delete.
      */
     public static function delete(int $id, int $questionId): bool
     {
-        try {
+        return (bool) Questions::withSurveyLock($questionId, static function () use ($id, $questionId): bool {
+            $key = db()->prepare('SELECT value_key FROM question_options WHERE id = ? AND question_id = ?');
+            $key->execute([$id, $questionId]);
+            $value = $key->fetchColumn();
+            if ($value !== false) {
+                $using = SurveyRules::usingOption($questionId, (string) $value);
+                if ($using !== []) {
+                    throw new RuleInUseException('survey.rule_option_in_use', $using);
+                }
+            }
+            try {
             $stmt = db()->prepare('DELETE FROM question_options WHERE id = ? AND question_id = ?
-                AND NOT EXISTS (SELECT 1 FROM answer_options ao WHERE ao.option_id = question_options.id)');
+                AND NOT EXISTS (SELECT 1 FROM answer_options ao WHERE ao.option_id = question_options.id)
+                AND NOT EXISTS (SELECT 1 FROM survey_rules r WHERE r.source_question_id = question_options.question_id AND r.value = question_options.value_key)');
             $stmt->execute([$id, $questionId]);
             return $stmt->rowCount() === 1;
         } catch (PDOException $e) {
@@ -204,5 +216,6 @@ final class QuestionOptions
             }
             throw $e;
         }
+        });
     }
 }

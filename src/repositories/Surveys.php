@@ -171,6 +171,8 @@ final class Surveys
                 $count = db()->prepare('SELECT COUNT(*) FROM responses WHERE survey_id = ?');
                 $count->execute([$id]);
                 if ((int) $count->fetchColumn() === 0) {
+                    // the rules first: a rule refuses the deletion of its source question, which the cascade from the survey would try
+                    db()->prepare('DELETE FROM survey_rules WHERE survey_id = ?')->execute([$id]);
                     db()->prepare('DELETE FROM surveys WHERE id = ?')->execute([$id]);
                     $deleted = true;
                 }

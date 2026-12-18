@@ -169,7 +169,7 @@ function http_login(array &$jar, string $email, string $password = SS_HTTP_PASSW
     return http_request('POST', '/' . $lang . '/login', ['_csrf' => http_csrf($page['body']), 'email' => $email, 'password' => $password] + $extra, $jar);
 }
 
-foreach (['answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['survey_rules', 'answers', 'responses', 'question_translations', 'questions', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 $GLOBALS['ss_http'] = ['port' => http_free_port(), 'process' => null];
@@ -3141,6 +3141,161 @@ test('HTTP: clearing the participant list re-counts under the survey row lock, w
     same('The settings have been saved and the participant list has been cleared.', $r2['alert'], 'confirmed with 3: cleared');
     same([false, 0], [Surveys::find($id)['invited_only'], SurveyInvitations::count($id)], 'switch off, list empty');
     db()->exec('DELETE FROM login_attempts');
+});
+
+test('HTTP: conditions between question groups: the editor, the notes, the required attribute, and what is stored', function (): void {
+    $en = require SS_ROOT . '/lang/en.php';
+    [$jar] = http_admin_session('sv-rules@example.org');
+    $survey = http_survey_create($jar, 'Rules', 'anonymous', false);
+    $id = (int) $survey['id'];
+    $other = http_survey_create($jar, 'Rules other', 'anonymous', false);
+    $path = '/en/admin/survey-edit?id=' . $id;
+
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $p3 = SurveyPages::create($id, 3);
+    $make = static function (int $sid, string $type, int $page, string $prompt, bool $required, array $keys = []): int {
+        $q = Questions::create($sid, Questions::nextPosition($sid, $page), $required, $type, $page);
+        Questions::savePrompt($q, 'en', $prompt);
+        foreach ($keys as $i => $key) {
+            QuestionOptions::saveLabel((int) QuestionOptions::add($q, $key, $i + 1), 'en', ucfirst($key));
+        }
+        return $q;
+    };
+    $choice = $make($id, 'single_choice', $p1, 'Choice', true, ['yes', 'no']);
+    $age = $make($id, 'integer', $p1, 'Age', false);
+    $detail = $make($id, 'text', $p2, 'Detail', true);
+    $always = $make($id, 'text', $p3, 'Always', true);
+    $adult = $make($id, 'text', $p3, 'Adult', true);
+    $foreign = $make((int) $other['id'], 'text', SurveyPages::firstId((int) $other['id']), 'Foreign', false);
+    $said = static fn (array $r, string $key): bool => $r['status'] === 303 && $r['alert'] === html_entity_decode($en[$key], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $count = static fn (): int => count(SurveyRules::listForSurvey($id));
+    $add = static fn (string $target, int $source, string $set, string $op, string $value) => http_survey_post($jar, $id, ['action' => 'add_rule', 'target' => $target, 'source' => (string) $source, 'set' => $set, 'operator' => $op, 'value' => $value, '_end' => '1']);
+
+    // the editor: step one offers only questions of earlier groups, step two the operators of the type
+    $html = http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'];
+    $sourceSelect = preg_match('#<select[^>]*name="source".*?</select>#s', $html, $sm) === 1 ? $sm[0] : '';
+    ok($sourceSelect !== '' && str_contains($sourceSelect, 'value="' . $choice . '"') && str_contains($sourceSelect, 'value="' . $age . '"'), 'step one offers the questions of group 1');
+    ok(!str_contains($sourceSelect, 'value="' . $detail . '"') && !str_contains($sourceSelect, 'value="' . $always . '"'), 'and no question of its own or a later group');
+    $html = http_request('GET', $path . '&rule=p:' . $p2 . '&source=' . $choice, [], $jar)['body'];
+    ok(str_contains($html, 'value="add_rule"') && str_contains($html, 'value="equals"') && str_contains($html, 'value="not_answered"') && !str_contains($html, 'value="gte"') && !str_contains($html, 'value="includes"'), 'step two: the operators of a single choice');
+    $html = http_request('GET', $path . '&edit=' . $adult . '&rule=q:' . $adult . '&source=' . $age, [], $jar)['body'];
+    ok(str_contains($html, 'value="gte"') && str_contains($html, 'value="lt"') && !str_contains($html, 'value="includes"'), 'step two: the operators of a number');
+    same(200, http_request('GET', $path . '&rule=p:999999&source=abc', [], $jar)['status'], 'rubbish in ?rule= and ?source= is ignored');
+
+    // adding
+    ok($said($add('p:' . $p2, $choice, 'new', 'equals', 'yes'), 'survey.rule_added'), 'a condition on a group');
+    ok($said($add('q:' . $adult, $age, 'new', 'gte', '18'), 'survey.rule_added'), 'a condition on a question');
+    same(2, $count(), 'two rules');
+    $r = $add('p:' . $p2, $choice, '1', 'not_answered', '');
+    ok($said($r, 'survey.rule_added'), 'a second condition in group 1 (and)');
+    $rid = (int) SurveyRules::listForSurvey($id)[2]['id'];
+    same(1, (int) SurveyRules::listForSurvey($id)[2]['group_no'], 'it joined the first set');
+    $before = $count();
+    foreach ([
+        'same group' => ['p:' . $p2, $detail, 'answered', '', 'survey.rule_order'],
+        'later group' => ['p:' . $p2, $always, 'answered', '', 'survey.rule_order'],
+        'own group, question' => ['q:' . $adult, $always, 'answered', '', 'survey.rule_order'],
+        'operator for type' => ['p:' . $p3, $choice, 'gt', '1', 'survey.rule_operator'],
+        'value is no option' => ['p:' . $p3, $choice, 'equals', 'maybe', 'survey.rule_value_option'],
+        'value is no number' => ['p:' . $p3, $age, 'gte', 'x', 'survey.rule_value_number'],
+        'no value' => ['p:' . $p3, $choice, 'equals', '', 'survey.rule_value_missing'],
+        'duplicate' => ['p:' . $p2, $choice, 'equals', 'yes', 'survey.rule_duplicate'],
+    ] as $name => [$target, $source, $op, $value, $key]) {
+        $set = $name === 'duplicate' ? '1' : 'new';
+        ok($said($add($target, $source, $set, $op, $value), $key), 'refused: ' . $name);
+    }
+    ok(!http_survey_ok($add('p:' . SurveyPages::firstId((int) $other['id']), $choice, 'new', 'equals', 'yes')), 'a group of another survey is refused');
+    ok(!http_survey_ok($add('q:' . $foreign, $choice, 'new', 'equals', 'yes')), 'a question of another survey is refused');
+    ok(!http_survey_ok($add('p:' . $p2, $foreign, 'new', 'answered', '')), 'a source of another survey is refused');
+    ok(!http_survey_ok($add('x:' . $p2, $choice, 'new', 'answered', '')), 'a target kind that does not exist is refused');
+    $r = http_survey_post($jar, $id, ['action' => 'add_rule', 'target' => 'p:' . $p2, 'source' => (string) $choice, 'set' => 'new', 'operator' => 'equals', 'value' => 'no']);
+    ok(is_string($r['alert']) && str_starts_with($r['alert'], 'Nothing was saved'), 'the form has the _end guard');
+    same($before, $count(), 'none of those stored anything');
+
+    // saving, removing
+    $r = http_survey_post($jar, $id, ['action' => 'save_rule', 'rule_id' => (string) $rid, 'set' => '2', 'operator' => 'equals', 'value' => 'no', '_end' => '1']);
+    ok($said($r, 'survey.rule_saved'), 'a condition is saved');
+    $row = array_values(array_filter(SurveyRules::listForSurvey($id), static fn (array $x): bool => (int) $x['id'] === $rid))[0];
+    same([2, 'equals', 'no'], [(int) $row['group_no'], $row['operator'], $row['value']], 'the new group, operator and value');
+    $r = http_survey_post($jar, $id, ['action' => 'save_rule', 'rule_id' => '999999', 'set' => '1', 'operator' => 'equals', 'value' => 'no', '_end' => '1']);
+    ok($said($r, 'survey.rule_not_found'), 'a rule that does not exist');
+    $html = http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'];
+    ok(str_contains($html, 'name="act" value="delete_rule:' . $rid . '"') && str_contains($html, 'form="actions"'), 'a remove button of the one small actions form');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'delete_rule:' . $rid]);
+    ok($said($r, 'survey.rule_removed'), 'a condition is removed');
+    same($before - 1, $count(), 'and is gone');
+
+    // the layout and what a rule depends on
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'break_remove:' . $p2]);
+    ok($said($r, 'survey.rule_break_in_use'), 'a group with conditions cannot be merged away');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'delete_question:' . $choice]);
+    ok($said($r, 'survey.rule_source_in_use'), 'a question a condition looks at cannot be deleted');
+    $options = array_column(QuestionOptions::listForQuestion($choice), 'id', 'key');
+    $r = http_survey_post($jar, $id, ['action' => 'delete_option', 'question_id' => (string) $choice, 'option_id' => (string) $options['yes']]);
+    ok($said($r, 'survey.rule_option_in_use'), 'an option a condition names cannot be deleted');
+
+    // the public form
+    $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
+    ok(http_survey_ok($r), 'opened');
+    $public = '/en/survey/' . $survey['slug'];
+    $anon = [];
+    $html = http_request('GET', $public, [], $anon)['body'];
+    $token = http_form_token($html);
+    ok(str_contains($html, 'This group only applies if: “Choice” is “Yes”.'), 'the group says when it applies');
+    ok(str_contains($html, 'Only applies if: “Age” is at least 18. Required if it applies to you.'), 'the question says when it applies');
+    $tag = static fn (string $h, int $q): string => preg_match('/<(?:input|textarea)[^>]*name="q\[' . $q . '\]"[^>]*>/', $h, $m) === 1 ? $m[0] : '';
+    ok($tag($html, $detail) !== '' && !str_contains($tag($html, $detail), 'required'), 'a required question in a conditional group has no required attribute');
+    ok($tag($html, $adult) !== '' && !str_contains($tag($html, $adult), 'required'), 'nor a required question with a condition of its own');
+    ok(str_contains($tag($html, $always), ' required'), 'a required question without a condition keeps it');
+    ok(str_contains($tag($html, $choice), 'required'), 'the first radio button of a required choice keeps it');
+    ok(!str_contains($tag($html, $detail) . $tag($html, $adult), 'aria-required'), 'and not on the conditional ones');
+    ok(str_contains($html, 'Detail') && str_contains($html, 'Adult'), 'the conditional questions are on the page');
+    $de = http_request('GET', '/de/survey/' . $survey['slug'], [], $anon)['body'];
+    ok(str_contains($de, 'Diese Fragengruppe gilt nur, wenn:') && str_contains($de, 'Gilt nur, wenn:'), 'the German notes');
+
+    $send = static fn (array $q) => http_request('POST', $public, ['_form' => $token, '_end' => '1', 'q' => $q], $anon);
+    $stored = static function () use ($id): array {
+        $rows = db()->query('SELECT id FROM responses WHERE survey_id = ' . $id . ' ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+        $last = $rows === [] ? null : (int) end($rows);
+        $a = $last === null ? [] : Responses::find($last)['answers'];
+        ksort($a);
+        return $a;
+    };
+    // does not apply: not required, and what was posted for it is ignored, not stored
+    $r = $send([$choice => 'no', $age => '10', $always => 'x', $detail => 'tampered', $adult => 'tampered']);
+    same([303, $public . '?thanks=1'], [$r['status'], http_location($r)], 'a respondent the conditions do not apply to is not blocked');
+    $a = [$choice => 'no', $age => '10', $always => 'x'];
+    ksort($a);
+    same($a, $stored(), 'only the questions that were asked are stored');
+    $r = $send([$choice => 'no', $age => '10', $always => 'x']);
+    same(303, $r['status'], 'the same without the hidden fields');
+    // applies: required again, with the usual inline answer
+    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => '', $adult => 'a']);
+    same(422, $r['status'], 'a group that applies has its required question enforced on the server');
+    ok(str_contains($r['body'], $en['survey.required_missing']), 'with the usual message');
+    ok(str_contains($r['body'], 'value="yes" checked') && str_contains($r['body'], 'value="30"'), 'and what was typed is shown again');
+    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => 'd', $adult => '']);
+    same(422, $r['status'], 'so is a required question whose own condition holds');
+    $r = $send([$choice => 'yes', $age => '17', $always => 'x', $detail => 'd', $adult => 'ignored']);
+    same(303, $r['status'], 'and one whose condition does not hold is not');
+    $a = [$choice => 'yes', $age => '17', $always => 'x', $detail => 'd'];
+    ksort($a);
+    same($a, $stored(), 'the group that applied is stored, the question that did not is not');
+    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => 'd', $adult => 'a']);
+    same(303, $r['status'], 'everything asked, everything answered');
+    same(5, count($stored()), 'all five answers stored');
+    same(4, Responses::count($id), 'four responses in all');
+
+    // answers exist: the conditions of what has answers are frozen, the others are not
+    ok($said($add('p:' . $p2, $age, 'new', 'gte', '1'), 'survey.rule_locked'), 'a group with answers takes no new condition');
+    ok($said($add('q:' . $adult, $choice, 'new', 'answered', ''), 'survey.rule_locked'), 'nor a question with answers');
+    $first = (int) SurveyRules::listForSurvey($id)[0]['id'];
+    $r = http_survey_post($jar, $id, ['action' => 'save_rule', 'rule_id' => (string) $first, 'set' => '1', 'operator' => 'equals', 'value' => 'no', '_end' => '1']);
+    ok($said($r, 'survey.rule_locked'), 'nor a change of an existing condition');
+    $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'delete_rule:' . $first]);
+    ok($said($r, 'survey.rule_locked'), 'nor its removal');
+    ok(str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], html_entity_decode($en['survey.rule_locked'])) || str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], htmlspecialchars($en['survey.rule_locked'])), 'the editor says why');
 });
 
 if (is_resource($GLOBALS['ss_http']['process'])) {

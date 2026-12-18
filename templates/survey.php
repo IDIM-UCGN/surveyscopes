@@ -60,6 +60,9 @@ declare(strict_types=1);
 <?php if ($surveyPage['intro'] !== ''): ?>
                 <p class="mb-3"><?= nl2br(e($surveyPage['intro'])) ?></p>
 <?php endif; ?>
+<?php if ($surveyPage['note'] !== ''): ?>
+                <p class="form-text mb-3"><?= e($surveyPage['note']) ?></p>
+<?php endif; ?>
 <?php foreach ($surveyPage['questions'] as $q): ?>
 <?php require __DIR__ . '/partials/question.php'; ?>
 <?php endforeach; ?>

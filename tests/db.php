@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 
 run_migrations(db());
-foreach (['answer_options', 'answers', 'responses', 'option_translations', 'question_options', 'question_translations', 'questions', 'survey_page_translations', 'survey_pages', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
+foreach (['survey_rules', 'answer_options', 'answers', 'responses', 'option_translations', 'question_options', 'question_translations', 'questions', 'survey_page_translations', 'survey_pages', 'survey_translations', 'surveys', 'audit_log', 'member_profiles', 'registration_tokens', 'login_attempts', 'users', 'members'] as $table) {
     db()->exec('DELETE FROM ' . $table);
 }
 set_config('app_key', str_repeat('t', 32));
@@ -1854,11 +1854,11 @@ test('SurveyPages: order, titles per locale, positions, and what cannot be delet
     SurveyPages::deleteTranslation($p2, 'de');
     same(['en' => 'Second page!'], SurveyPages::find($p2, $sid)['titles'], 'a translation can be removed');
 
-    same(true, SurveyPages::setPosition($p2, $sid, 0), 'move a page');
-    same($p2, SurveyPages::listForSurvey($sid)[0]['id'], 'and it is first now');
-    same(false, SurveyPages::setPosition($p3, $other, 1), 'a page of another survey cannot be moved');
-    same(2, SurveyPages::find($p3, $sid)['position'], 'and was not');
-    SurveyPages::setPosition($p2, $sid, 5);
+    // the order of the pages is only changed through SurveyPages::apply() (there is no setPosition: it skipped the rules' order check)
+    db()->prepare('UPDATE survey_pages SET position = 0 WHERE id = ?')->execute([$p2]);
+    same($p2, SurveyPages::listForSurvey($sid)[0]['id'], 'pages come in order of their position');
+    db()->prepare('UPDATE survey_pages SET position = 5 WHERE id = ?')->execute([$p2]);
+    same(2, SurveyPages::find($p3, $sid)['position'], 'the other pages keep theirs');
 
     // questions sit on pages; the order is page first, then position
     $qa = Questions::create($sid, 9, false, 'text', $p1);
@@ -2213,12 +2213,15 @@ test('the page and order operations hold the survey row lock, as Responses::subm
         $res = json_decode(trim($line), true);
         return is_array($res) ? ($res['locked_out'] ?? null) : null;
     };
+    $choiceQ = Questions::create($sid, 9, false, 'single_choice');
+    $optionId = (int) QuestionOptions::add($choiceQ, 'x', 1);
     $ops = [
         'insertBreakAfter' => fn () => SurveyPages::insertBreakAfter($sid, $a[1]),
         'moveTo' => fn () => Questions::moveTo($sid, $a[5], 1),
         'moveBy' => fn () => Questions::moveBy($sid, $a[0], 1),
         'removeBreak' => fn () => SurveyPages::removeBreak($sid, SurveyPages::layout($sid)[1]['id']),
         'Questions::delete' => fn () => Questions::delete($a[3], $sid),
+        'QuestionOptions::delete' => fn () => QuestionOptions::delete($optionId, $choiceQ),
     ];
     foreach ($ops as $name => $op) {
         db()->beginTransaction();
@@ -2289,4 +2292,303 @@ test('invited-only (migration 0010): setAccess, the CHECK, the foreign keys and 
     same(0, (int) db()->query('SELECT COUNT(*) FROM survey_invitations WHERE survey_id = ' . $sid)->fetchColumn(), 'deleting the survey removes its invitations');
     same(1, SurveyInvitations::count($sid2), 'the other survey keeps its list');
     Surveys::deleteWithoutResponses($sid2);
+});
+
+// ---- rules (migration 0011, SurveyRules) ----
+
+/**
+ * A survey for the rules tests: page 1 has a single_choice (yes/no), an integer and a multiselect (a/b); page 2 a text
+ * question; page 3 a text question. Returns the ids by name.
+ */
+function rules_test_survey(string $mode = 'anonymous'): array
+{
+    $sid = Surveys::create('en', 'Rules survey', $mode, $mode === 'anonymous', survey_test_owner());
+    $p1 = SurveyPages::firstId($sid);
+    $p2 = SurveyPages::create($sid, 2);
+    $p3 = SurveyPages::create($sid, 3);
+    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($sid): int {
+        $q = Questions::create($sid, Questions::nextPosition($sid, $page), false, $type, $page);
+        Questions::savePrompt($q, 'en', $prompt);
+        foreach ($keys as $i => $key) {
+            $o = QuestionOptions::add($q, $key, $i + 1);
+            QuestionOptions::saveLabel((int) $o, 'en', ucfirst($key));
+        }
+        return $q;
+    };
+    $ids = ['survey' => $sid, 'p1' => $p1, 'p2' => $p2, 'p3' => $p3,
+        'choice' => $make('single_choice', $p1, 'Choice', ['yes', 'no']),
+        'number' => $make('integer', $p1, 'Number'),
+        'multi' => $make('multiselect', $p1, 'Multi', ['a', 'b']),
+        'text2' => $make('text', $p2, 'Text two'),
+        'text3' => $make('text', $p3, 'Text three')];
+    Surveys::setStatus($sid, 'open');
+    return $ids;
+}
+
+test('migration 0011: survey_rules and its constraints hold on both database engines', function (): void {
+    $s = rules_test_survey();
+    $other = rules_test_survey();
+    $raw = static function (array $row): void {
+        $row += ['target_page_id' => null, 'target_question_id' => null, 'group_no' => 1, 'operator' => 'equals', 'value' => 'yes', 'position' => 0];
+        $cols = array_keys($row);
+        db()->prepare('INSERT INTO survey_rules (' . implode(', ', $cols) . ', created_at, updated_at) VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ', ?, ?)')
+            ->execute([...array_values($row), db_now(), db_now()]);
+    };
+    $base = ['survey_id' => $s['survey'], 'source_question_id' => $s['choice']];
+    $raw($base + ['target_page_id' => $s['p2']]);
+    $raw($base + ['target_question_id' => $s['text2'], 'operator' => 'answered', 'value' => null]);
+    same(2, (int) db()->query('SELECT COUNT(*) FROM survey_rules WHERE survey_id = ' . $s['survey'])->fetchColumn(), 'a page rule and a question rule are stored');
+
+    throws(PDOException::class, fn () => $raw($base), 'CHECK: a rule with no target');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'target_question_id' => $s['text2']]), 'CHECK: a rule with two targets');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'operator' => 'like']), 'CHECK: an operator that does not exist');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'value' => null]), 'CHECK: equals needs a value');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'operator' => 'not_answered', 'value' => 'x']), 'CHECK: not_answered has no value');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'group_no' => 0]), 'CHECK: group 0');
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $s['p2'], 'group_no' => 21]), 'CHECK: group 21');
+    foreach (['gt', 'gte', 'lt', 'lte', 'not_equals', 'includes', 'not_includes'] as $op) {
+        $raw($base + ['target_page_id' => $s['p3'], 'operator' => $op, 'value' => '5', 'group_no' => 5]);
+    }
+    ok(true, 'every operator of the list is accepted');
+    // the same survey, in the database
+    throws(PDOException::class, fn () => $raw($base + ['target_page_id' => $other['p2']]), 'FK: a target page of another survey');
+    throws(PDOException::class, fn () => $raw($base + ['target_question_id' => $other['text2']]), 'FK: a target question of another survey');
+    throws(PDOException::class, fn () => $raw(['survey_id' => $s['survey'], 'source_question_id' => $other['choice'], 'target_page_id' => $s['p2']]), 'FK: a source question of another survey');
+
+    // deleting what a rule points at
+    $count = static fn (): int => (int) db()->query('SELECT COUNT(*) FROM survey_rules WHERE survey_id = ' . $s['survey'])->fetchColumn();
+    $before = $count();
+    throws(PDOException::class, fn () => db()->exec('DELETE FROM questions WHERE id = ' . $s['choice']), 'RESTRICT: a question that is the source of a rule cannot be deleted');
+    same($before, $count(), 'and the rules are still there');
+    db()->exec('DELETE FROM questions WHERE id = ' . $s['text2']);
+    same($before - 1, $count(), 'deleting a target question takes its rules with it');
+    db()->exec('DELETE FROM survey_rules WHERE survey_id = ' . $s['survey'] . ' AND target_page_id = ' . $s['p3']);
+    $raw($base + ['target_page_id' => $s['p3']]);
+    db()->exec('DELETE FROM questions WHERE page_id = ' . $s['p3']);
+    db()->exec('DELETE FROM survey_pages WHERE id = ' . $s['p3']);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_rules WHERE target_page_id = ' . $s['p3'])->fetchColumn(), 'deleting a target page takes its rules with it');
+
+    // a whole survey with rules goes (no order problem between its pages, questions and rules)
+    $raw($base + ['target_page_id' => $s['p2']]);
+    ok(Surveys::deleteWithoutResponses($s['survey']), 'a survey with rules can be deleted');
+    foreach (['survey_rules', 'survey_pages', 'questions'] as $table) {
+        same(0, (int) db()->query('SELECT COUNT(*) FROM ' . $table . ' WHERE survey_id = ' . $s['survey'])->fetchColumn(), 'nothing of it is left in ' . $table);
+    }
+    Surveys::deleteWithoutResponses($other['survey']);
+});
+
+test('migration 0011 can be run again after a half-applied run, and changes nothing', function (): void {
+    $s = rules_test_survey();
+    SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    $run = static function (): void {
+        $sql = (string) preg_replace('/^\s*--.*$/m', '', (string) file_get_contents(SS_ROOT . '/src/migrations/0011_survey_rules.sql'));
+        foreach (preg_split('/;\s*$/m', $sql) as $statement) {
+            if (trim($statement) !== '') {
+                migration_exec(db(), '0011-test', $statement);
+            }
+        }
+    };
+    $run();
+    $run();
+    same(1, count(SurveyRules::listForSurvey($s['survey'])), 'the rule is still there after two more runs');
+    Surveys::deleteWithoutResponses($s['survey']);
+});
+
+test('SurveyRules::add: what a rule may say (types, operators, values) and where (an earlier group)', function (): void {
+    $s = rules_test_survey();
+    $add = static fn (string $kind, int $target, int $group, int $source, string $op, ?string $value) => SurveyRules::add($s['survey'], $kind, $target, $group, $source, $op, $value);
+    $refused = static function (string $key, callable $fn, string $message): void {
+        try {
+            $fn();
+        } catch (RuleException $e) {
+            same($key, $e->getMessage(), $message);
+            return;
+        }
+        fail($message . ': nothing thrown');
+    };
+    ok($add('page', $s['p2'], 1, $s['choice'], 'equals', 'yes') > 0, 'a page rule on a choice');
+    ok($add('question', $s['text2'], 1, $s['multi'], 'includes', 'b') > 0, 'a question rule on a multiselect');
+    ok($add('page', $s['p3'], 1, $s['number'], 'gte', '18') > 0, 'a number rule');
+    ok($add('page', $s['p3'], 2, $s['choice'], 'answered', null) > 0, 'answered has no value');
+    $rules = SurveyRules::listForSurvey($s['survey']);
+    same(4, count($rules), 'four rules');
+    same('integer', $rules[array_search($s['number'], array_column($rules, 'source_question_id'), true)]['source_type'], 'the list carries the type of the source');
+
+    // the operator must fit the type of the source
+    $refused('survey.rule_operator', fn () => $add('page', $s['p2'], 1, $s['choice'], 'gt', '1'), 'a choice has no gt');
+    $refused('survey.rule_operator', fn () => $add('page', $s['p2'], 1, $s['choice'], 'includes', 'yes'), 'a single choice has no includes');
+    $refused('survey.rule_operator', fn () => $add('page', $s['p3'], 1, $s['multi'], 'equals', 'a'), 'a multiselect has no equals');
+    $refused('survey.rule_operator', fn () => $add('page', $s['p3'], 1, $s['text2'], 'equals', 'x'), 'free text only says answered or not');
+    // and the value the operator
+    $refused('survey.rule_value_missing', fn () => $add('page', $s['p3'], 3, $s['choice'], 'equals', null), 'equals needs a value');
+    $refused('survey.rule_value_missing', fn () => $add('page', $s['p3'], 3, $s['choice'], 'equals', '   '), 'a blank value is none');
+    $refused('survey.rule_value_option', fn () => $add('page', $s['p3'], 3, $s['choice'], 'equals', 'maybe'), 'the value must be an option of the question');
+    $refused('survey.rule_value_option', fn () => $add('page', $s['p3'], 3, $s['multi'], 'includes', 'yes'), 'an option of another question is not an option of this one');
+    $refused('survey.rule_value_number', fn () => $add('page', $s['p3'], 3, $s['number'], 'gt', 'ten'), 'a number must be a number');
+    $refused('survey.rule_value_number', fn () => $add('page', $s['p3'], 3, $s['number'], 'gt', '1.5'), 'and a whole number');
+    $refused('survey.rule_value_number', fn () => $add('page', $s['p3'], 3, $s['number'], 'gt', '1e3'), 'not written as an exponent');
+    $refused('survey.rule_value_number', fn () => $add('page', $s['p3'], 3, $s['number'], 'gt', '1234567890123456'), 'not longer than an answer can be');
+    $id = $add('page', $s['p3'], 3, $s['number'], 'equals', '007');
+    same('7', SurveyRules::listForSurvey($s['survey'])[array_search($id, array_column(SurveyRules::listForSurvey($s['survey']), 'id'), true)]['value'], '"007" is stored as 7, as an answer is');
+    $nv = $add('page', $s['p3'], 4, $s['choice'], 'answered', 'ignored');
+    same(null, SurveyRules::listForSurvey($s['survey'])[array_search($nv, array_column(SurveyRules::listForSurvey($s['survey']), 'id'), true)]['value'], 'a value given to answered is not stored');
+
+    // the source on an earlier page than the target
+    $refused('survey.rule_order', fn () => $add('page', $s['p1'], 1, $s['choice'], 'equals', 'yes'), 'a page cannot depend on a question on itself');
+    $refused('survey.rule_order', fn () => $add('question', $s['number'], 1, $s['choice'], 'equals', 'yes'), 'a question cannot depend on a question of its own page');
+    $refused('survey.rule_order', fn () => $add('page', $s['p2'], 1, $s['text3'], 'answered', null), 'a page cannot depend on a later page');
+    $refused('survey.rule_order', fn () => $add('question', $s['text2'], 1, $s['text3'], 'answered', null), 'a question cannot depend on a later page');
+    $refused('survey.rule_order', fn () => $add('page', $s['p2'], 1, $s['text2'], 'answered', null), 'nor on its own page');
+});
+
+test('SurveyRules: caps, duplicates, other surveys, update and delete', function (): void {
+    $s = rules_test_survey();
+    $other = rules_test_survey();
+    $key = static function (callable $fn): string {
+        try {
+            $fn();
+        } catch (RuleException $e) {
+            return $e->getMessage();
+        }
+        return 'nothing thrown';
+    };
+    $id = SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    same('survey.rule_duplicate', $key(fn () => SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes')), 'the same rule twice');
+    ok(SurveyRules::add($s['survey'], 'page', $s['p2'], 2, $s['choice'], 'equals', 'yes') > 0, 'the same condition in another group is a different rule');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'page', $other['p2'], 1, $s['choice'], 'equals', 'yes')), 'a target page of another survey');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'question', $other['text2'], 1, $s['choice'], 'equals', 'yes')), 'a target question of another survey');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $other['choice'], 'equals', 'yes')), 'a source question of another survey');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'page', $s['p2'], 0, $s['choice'], 'answered', null)), 'group 0');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'page', $s['p2'], 21, $s['choice'], 'answered', null)), 'group 21');
+    same('survey.rule_invalid', $key(fn () => SurveyRules::add($s['survey'], 'nothing', $s['p2'], 1, $s['choice'], 'answered', null)), 'a target kind that does not exist');
+    same(0, count(SurveyRules::listForSurvey($other['survey'])), 'nothing was written into the other survey');
+
+    // update: group, operator, value; the source and the target stay
+    ok(SurveyRules::update($s['survey'], $id, 3, 'not_equals', 'no'), 'update');
+    $row = array_values(array_filter(SurveyRules::listForSurvey($s['survey']), static fn (array $r): bool => (int) $r['id'] === $id))[0];
+    same([3, 'not_equals', 'no', $s['choice'], $s['p2']], [(int) $row['group_no'], $row['operator'], $row['value'], (int) $row['source_question_id'], (int) $row['target_page_id']], 'the rule changed, its source and target did not');
+    same('survey.rule_operator', $key(fn () => SurveyRules::update($s['survey'], $id, 3, 'gt', '1')), 'update checks the operator against the type');
+    same('survey.rule_value_option', $key(fn () => SurveyRules::update($s['survey'], $id, 3, 'equals', 'maybe')), 'update checks the value');
+    same('survey.rule_duplicate', $key(fn () => SurveyRules::update($s['survey'], $id, 2, 'equals', 'yes')), 'update into a duplicate');
+    same(false, SurveyRules::update($other['survey'], $id, 1, 'equals', 'yes'), 'a rule of another survey cannot be changed through it');
+    same(false, SurveyRules::delete($other['survey'], $id), 'nor removed');
+    ok(SurveyRules::delete($s['survey'], $id), 'delete');
+    same(false, SurveyRules::delete($s['survey'], $id), 'a second delete finds nothing');
+
+    // caps: 20 per target, 200 per survey
+    $big = rules_test_survey();
+    for ($i = 1; $i <= SurveyRules::RULES_PER_TARGET; $i++) {
+        SurveyRules::add($big['survey'], 'page', $big['p3'], 1, $big['number'], 'equals', (string) $i);
+    }
+    same('survey.rule_too_many', $key(fn () => SurveyRules::add($big['survey'], 'page', $big['p3'], 1, $big['number'], 'equals', '99')), 'the 21st rule of a target');
+    ok(SurveyRules::add($big['survey'], 'page', $big['p2'], 1, $big['number'], 'equals', '1') > 0, 'another target is not affected');
+
+    foreach ([$s, $other, $big] as $x) {
+        Surveys::deleteWithoutResponses($x['survey']);
+    }
+});
+
+test('SurveyRules: a target with answers is locked; a source with answers is not', function (): void {
+    $s = rules_test_survey();
+    $onPage = SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    $onQuestion = SurveyRules::add($s['survey'], 'question', $s['text3'], 1, $s['choice'], 'answered', null);
+    $rid = Responses::submit($s['survey'], null, null, 'en', [$s['choice'] => 'yes', $s['text2'] => 'hello']);
+    ok($rid !== null, 'a response with an answer on page 2 and one on the source');
+    $locked = static function (callable $fn): bool {
+        try {
+            $fn();
+        } catch (AnswersLockedException) {
+            return true;
+        }
+        return false;
+    };
+    ok($locked(fn () => SurveyRules::add($s['survey'], 'page', $s['p2'], 2, $s['choice'], 'equals', 'no')), 'adding to a page with answers');
+    ok($locked(fn () => SurveyRules::add($s['survey'], 'question', $s['text2'], 1, $s['choice'], 'equals', 'no')), 'adding to a question with answers');
+    ok($locked(fn () => SurveyRules::update($s['survey'], $onPage, 1, 'equals', 'no')), 'changing a rule of a page with answers');
+    ok($locked(fn () => SurveyRules::delete($s['survey'], $onPage)), 'removing a rule of a page with answers');
+    same(2, count(SurveyRules::listForSurvey($s['survey'])), 'nothing changed');
+    // page 3 has no answers: its rules stay editable although the source has answers
+    ok(SurveyRules::update($s['survey'], $onQuestion, 1, 'not_answered', null), 'a rule whose target has no answers can still change');
+    ok(SurveyRules::add($s['survey'], 'page', $s['p3'], 1, $s['choice'], 'equals', 'no') > 0, 'and be added');
+    ok(SurveyRules::delete($s['survey'], $onQuestion), 'and removed');
+    $answers = (int) db()->query('SELECT COUNT(*) FROM answers WHERE response_id = ' . (int) $rid)->fetchColumn();
+    same(2, $answers, 'the recorded answers were not touched');
+});
+
+test('SurveyRules: layout changes that would break the order are refused and rolled back', function (): void {
+    $s = rules_test_survey();
+    SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    SurveyRules::add($s['survey'], 'question', $s['text3'], 1, $s['text2'], 'answered', null);
+    $before = layout_of($s['survey']);
+    throws(RuleOrderException::class, fn () => Questions::moveTo($s['survey'], $s['choice'], 4), 'the source moves to its target page');
+    same($before, layout_of($s['survey']), 'and nothing moved');
+    throws(RuleOrderException::class, fn () => Questions::moveTo($s['survey'], $s['text3'], 4), 'the target question moves in front of its source page');
+    same($before, layout_of($s['survey']), 'and nothing moved');
+    throws(RuleException::class, fn () => SurveyPages::removeBreak($s['survey'], $s['p2']), 'a group with conditions cannot be merged away (its questions would be asked of everyone)');
+    same($before, layout_of($s['survey']), 'and nothing moved');
+    throws(RuleOrderException::class, fn () => SurveyPages::removeBreak($s['survey'], $s['p3']), 'removing the break between the source and the target question');
+    same($before, layout_of($s['survey']), 'and nothing moved');
+    throws(RuleOrderException::class, fn () => Questions::moveBy($s['survey'], $s['text2'], 1), 'moving the source of the second rule down to its target page');
+    same($before, layout_of($s['survey']), 'and nothing moved');
+    // a change that keeps the order works
+    ok(Questions::moveBy($s['survey'], $s['choice'], 1), 'moving within the page is fine');
+    ok(SurveyPages::insertBreakAfter($s['survey'], $s['choice']) !== null, 'so is a new break');
+    Surveys::deleteWithoutResponses($s['survey']);
+});
+
+test('SurveyRules: a source question and an option used by a rule cannot be deleted; the target can', function (): void {
+    $s = rules_test_survey();
+    SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    SurveyRules::add($s['survey'], 'question', $s['text3'], 1, $s['multi'], 'includes', 'a');
+    $inUse = static function (callable $fn): ?RuleInUseException {
+        try {
+            $fn();
+        } catch (RuleInUseException $e) {
+            return $e;
+        }
+        return null;
+    };
+    $ruleIds = array_column(SurveyRules::listForSurvey($s['survey']), 'id', 'source_question_id');
+    $e = $inUse(fn () => Questions::delete($s['choice'], $s['survey']));
+    same(['survey.rule_source_in_use', [$ruleIds[$s['choice']]]], [$e?->getMessage(), $e?->ruleIds], 'the source question: refused by the repository, with the key and the ids of its rules');
+    ok(Questions::find($s['choice'], $s['survey']) !== null, 'it is still there');
+    same([$ruleIds[$s['choice']]], SurveyRules::usingSource($s['choice']), 'and the rules using it are listed');
+    same([], SurveyRules::usingSource($s['choice'], $s['survey'] + 1000000), 'only for its own survey');
+    $options = array_column(QuestionOptions::listForQuestion($s['choice']), 'id', 'key');
+    $e = $inUse(fn () => QuestionOptions::delete((int) $options['yes'], $s['choice']));
+    same(['survey.rule_option_in_use', [$ruleIds[$s['choice']]]], [$e?->getMessage(), $e?->ruleIds], 'the option in a rule value: refused with the key and the rule ids');
+    ok(isset(array_column(QuestionOptions::listForQuestion($s['choice']), 'id', 'key')['yes']), 'and it is still there');
+    ok(SurveyRules::usesOption($s['choice'], 'yes'), 'usesOption says so');
+    ok(!SurveyRules::usesOption($s['choice'], 'no'), 'and not for another option');
+    ok(QuestionOptions::delete((int) $options['no'], $s['choice']), 'an option no rule uses can go');
+    same(false, QuestionOptions::delete((int) $options['no'], $s['choice']), 'and a second delete finds nothing (false, no exception)');
+    // a source with answers: the rule is named first
+    Responses::submit($s['survey'], null, null, 'en', [$s['multi'] => ['a']]);
+    $e = $inUse(fn () => Questions::delete($s['multi'], $s['survey']));
+    same('survey.rule_source_in_use', $e?->getMessage(), 'a source question that also has answers: the rule is what is reported');
+    db()->exec('DELETE FROM answers');
+    db()->exec('DELETE FROM responses');
+    ok(Questions::delete($s['text3'], $s['survey']), 'a target question can be deleted');
+    same(1, count(SurveyRules::listForSurvey($s['survey'])), 'its rule went with it');
+    Surveys::deleteWithoutResponses($s['survey']);
+});
+
+test('rules end to end: the questions asked are the questions stored', function (): void {
+    $s = rules_test_survey();
+    SurveyRules::add($s['survey'], 'page', $s['p2'], 1, $s['choice'], 'equals', 'yes');
+    SurveyRules::add($s['survey'], 'page', $s['p3'], 1, $s['number'], 'gte', '18');
+    $pages = [];
+    foreach (SurveyPages::listForSurvey($s['survey']) as $p) {
+        $pages[] = ['id' => (int) $p['id'], 'questions' => Questions::listForSurvey($s['survey'], (int) $p['id'])];
+    }
+    $rules = SurveyRules::listForSurvey($s['survey']);
+    $run = static fn (array $given): array => survey_validate_with_rules($pages, $rules, $given);
+    $r = $run([$s['choice'] => 'no', $s['number'] => '9', $s['text2'] => 'tampered', $s['text3'] => 'tampered']);
+    same([], $r['errors'], 'no errors');
+    same([(string) $s['choice'] => 'no', (string) $s['number'] => '9'], array_map('strval', array_filter($r['answers'], static fn ($v) => $v !== null && $v !== '' && $v !== [])), 'only the answers of the questions asked');
+    $r = $run([$s['choice'] => 'yes', $s['number'] => '20', $s['text2'] => 'a', $s['text3'] => 'b']);
+    ok(isset($r['answers'][$s['text2']], $r['answers'][$s['text3']]), 'both groups apply');
+    $id = Responses::submit($s['survey'], null, null, 'en', array_filter($r['answers'], static fn ($v) => $v !== null && $v !== ''));
+    ok($id !== null, 'stored');
+    Surveys::deleteWithoutResponses($s['survey']);
 });

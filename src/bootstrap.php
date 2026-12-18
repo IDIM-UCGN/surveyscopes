@@ -61,6 +61,7 @@ require __DIR__ . '/repositories/SurveyPages.php';
 require __DIR__ . '/repositories/SurveyInvitations.php';
 require __DIR__ . '/repositories/Questions.php';
 require __DIR__ . '/repositories/QuestionOptions.php';
+require __DIR__ . '/repositories/SurveyRules.php';
 require __DIR__ . '/repositories/Responses.php';
 require __DIR__ . '/auth.php'; // no session here: only login and account pages start one
 require __DIR__ . '/csrf.php';
@@ -71,6 +72,7 @@ require __DIR__ . '/registration.php';
 require __DIR__ . '/audit.php';
 require __DIR__ . '/surveys.php';
 require __DIR__ . '/survey_answers.php';
+require __DIR__ . '/survey_rules.php';
 require __DIR__ . '/admin_search.php';
 
 $GLOBALS['ss_config'] = load_config(SS_ROOT . '/config');

@@ -83,14 +83,6 @@ final class SurveyPages
         return (int) db()->lastInsertId();
     }
 
-    /** Move a page; false if it is not a page of the survey. */
-    public static function setPosition(int $id, int $surveyId, int $position): bool
-    {
-        $stmt = db()->prepare('UPDATE survey_pages SET position = ?, updated_at = ? WHERE id = ? AND survey_id = ?');
-        $stmt->execute([max(0, min(self::POSITION_MAX, $position)), db_now(), $id, $surveyId]);
-        return self::find($id, $surveyId) !== null;
-    }
-
     /** Create or replace the title (and optional intro) in one locale; $title cleaned and not empty. */
     public static function saveTranslation(int $pageId, string $locale, string $title, ?string $intro): void
     {
@@ -161,7 +153,8 @@ final class SurveyPages
      * written. Pages that exist but are not in $layout are deleted, after their questions have moved
      * out (a page that still has questions is never deleted, that would cascade: it throws). Only
      * page_id and position of a question are written, never its wording or required flag, so no
-     * answer changes meaning. Call inside locked(); new pages must exist already.
+     * answer changes meaning. Call inside locked(); new pages must exist already. Throws RuleOrderException (after
+     * writing: let the transaction roll back) if a rule would then have its source on the page of its target or after it.
      */
     public static function apply(int $surveyId, array $layout): void
     {
@@ -204,6 +197,9 @@ final class SurveyPages
                 throw new RuntimeException('A page that still has questions cannot be removed.');
             }
         }
+        // every change of the order of pages and questions ends here: a rule must still look at an earlier page
+        // (RuleOrderException; the caller's lock rolls the whole change back)
+        SurveyRules::assertOrder($surveyId);
     }
 
     /**
@@ -238,6 +234,7 @@ final class SurveyPages
      * Remove the break above a page: its questions join the end of the previous page and the page,
      * with its title and intro, is gone. False, changing nothing, for the first page (it has no break
      * above it, so a survey always keeps its first page) or a page that is not the survey's.
+     * RuleException if the page has conditions (they would be lost) or RuleOrderException if the merge breaks a rule's order.
      */
     public static function removeBreak(int $surveyId, int $pageId): bool
     {
@@ -246,6 +243,10 @@ final class SurveyPages
             $at = array_search($pageId, array_column($layout, 'id'), true);
             if ($at === false || $at === 0) {
                 return false;
+            }
+            if (SurveyRules::forTarget(SurveyRules::listForSurvey($surveyId), 'page', $pageId) !== []) {
+                // the page goes, and its conditions with it: its questions would silently apply to everybody
+                throw new RuleException('survey.rule_break_in_use');
             }
             $layout[$at - 1]['questions'] = array_merge($layout[$at - 1]['questions'], $layout[$at]['questions']);
             array_splice($layout, $at, 1);

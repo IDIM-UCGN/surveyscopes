@@ -1138,3 +1138,179 @@ test('the survey form messages and type names exist in both languages', function
         ok(is_file(dirname(__DIR__) . '/templates/partials/question-' . str_replace('_', '-', $type) . '.php'), 'a form partial for ' . $type);
     }
 });
+
+// ---- rules: which question groups and questions apply (src/survey_rules.php, no database) ----
+
+test('survey_rule_operators: the operators of each question type; text and email only say whether it was answered', function (): void {
+    same(['equals', 'not_equals', 'answered', 'not_answered'], survey_rule_operators('single_choice'), 'single_choice');
+    same(['includes', 'not_includes', 'answered', 'not_answered'], survey_rule_operators('multiselect'), 'multiselect');
+    same(['equals', 'not_equals', 'gt', 'gte', 'lt', 'lte', 'answered', 'not_answered'], survey_rule_operators('integer'), 'integer');
+    same(['answered', 'not_answered'], survey_rule_operators('text'), 'text');
+    same(['answered', 'not_answered'], survey_rule_operators('email'), 'email');
+    same([], survey_rule_operators('nonsense'), 'an unknown type has none');
+});
+
+test('survey_rule_holds: every operator, answered and not', function (): void {
+    $h = static fn (string $op, ?string $value, string $type, string|array|null $answer): bool => survey_rule_holds($op, $value, $type, $answer);
+    // choices
+    ok($h('equals', 'yes', 'single_choice', 'yes'), 'equals: the same key');
+    ok(!$h('equals', 'yes', 'single_choice', 'no'), 'equals: another key');
+    ok(!$h('equals', 'yes', 'single_choice', 'YES'), 'equals: keys are exact, not case-insensitive');
+    ok($h('not_equals', 'yes', 'single_choice', 'no'), 'not_equals: another key');
+    ok(!$h('not_equals', 'yes', 'single_choice', 'yes'), 'not_equals: the same key');
+    ok($h('includes', 'b', 'multiselect', ['a', 'b']), 'includes: one of the chosen');
+    ok(!$h('includes', 'c', 'multiselect', ['a', 'b']), 'includes: not chosen');
+    ok(!$h('includes', 'b', 'multiselect', ['bb']), 'includes: a whole key, not part of one');
+    ok($h('not_includes', 'c', 'multiselect', ['a', 'b']), 'not_includes: not chosen');
+    ok(!$h('not_includes', 'a', 'multiselect', ['a', 'b']), 'not_includes: chosen');
+    // answered / not answered, for every kind of answer
+    foreach ([['text', 'x'], ['single_choice', 'k'], ['multiselect', ['k']], ['integer', '0']] as [$type, $answer]) {
+        ok($h('answered', null, $type, $answer) && !$h('not_answered', null, $type, $answer), 'answered: ' . $type);
+        ok(!$h('answered', null, $type, null) && $h('not_answered', null, $type, null), 'not answered: ' . $type);
+    }
+    // an unanswered source: the negations are true (they are the exact negation), nothing else says yes
+    ok($h('not_equals', 'none', 'single_choice', null), 'unanswered: not_equals is true');
+    ok($h('not_includes', 'x', 'multiselect', null), 'unanswered: not_includes is true');
+    ok(!$h('equals', 'none', 'single_choice', null) && !$h('includes', 'x', 'multiselect', null), 'unanswered: equals and includes are false');
+    foreach (['gt', 'gte', 'lt', 'lte', 'equals'] as $op) {
+        ok(!$h($op, '5', 'integer', null), 'unanswered: ' . $op . ' on a number is false');
+    }
+    ok($h('not_equals', '5', 'integer', null), 'unanswered: not_equals on a number is true as well');
+});
+
+test('survey_rule_holds: numbers are compared as numbers, never as text', function (): void {
+    $h = static fn (string $op, string $value, string $answer): bool => survey_rule_holds($op, $value, 'integer', $answer);
+    ok($h('gt', '9', '10'), '"10" is more than "9" (as text it would be less)');
+    ok(!$h('lt', '9', '10'), '"10" is not less than "9"');
+    ok($h('gte', '10', '10') && $h('lte', '10', '10'), 'the limits are included in gte and lte');
+    ok(!$h('gt', '10', '10') && !$h('lt', '10', '10'), 'and not in gt and lt');
+    ok($h('lt', '-1', '-10') && $h('gt', '-10', '-1'), 'negative numbers');
+    ok($h('gt', '-1', '0') && $h('lt', '0', '-1'), 'zero between the signs');
+    ok($h('equals', '7', '007'), 'equals: "007" is 7 (a number, not a text)');
+    ok($h('not_equals', '7', '8') && !$h('not_equals', '7', '7'), 'not_equals on numbers');
+    ok($h('gt', '999999999999998', '999999999999999'), 'fifteen digits are exact');
+    ok(!$h('gt', '5', 'abc') && !$h('lt', '5', 'abc') && !$h('gte', '5', ''), 'an answer that is not a number is false, never an error');
+    ok(!survey_rule_holds('gt', 'x', 'integer', '5') && !survey_rule_holds('gt', null, 'integer', '5'), 'a value that is not a number is false');
+    ok(!survey_rule_holds('gt', '5', 'integer', ['6']), 'a list is not a number');
+    ok(!survey_rule_holds('between', '5', 'integer', '6'), 'an unknown operator never holds');
+});
+
+test('survey_rules_allow: no rules always shows; one group is AND, several groups are OR', function (): void {
+    $rule = static fn (int $source, string $op, ?string $value, int $group, string $type = 'single_choice'): array => [
+        'source_question_id' => $source, 'source_type' => $type, 'operator' => $op, 'value' => $value, 'group_no' => $group,
+        'target_page_id' => 9, 'target_question_id' => null,
+    ];
+    ok(survey_rules_allow([], []), 'no rules: shown');
+    $and = [$rule(1, 'equals', 'a', 1), $rule(2, 'equals', 'b', 1)];
+    ok(survey_rules_allow($and, [1 => 'a', 2 => 'b']), 'AND: both hold');
+    ok(!survey_rules_allow($and, [1 => 'a', 2 => 'x']), 'AND: the second fails');
+    ok(!survey_rules_allow($and, [1 => 'x', 2 => 'b']), 'AND: the first fails');
+    ok(!survey_rules_allow($and, []), 'AND: nothing answered');
+    $or = [$rule(1, 'equals', 'a', 1), $rule(2, 'equals', 'b', 2)];
+    ok(survey_rules_allow($or, [1 => 'a']), 'OR: the first group holds');
+    ok(survey_rules_allow($or, [2 => 'b']), 'OR: the second group holds');
+    ok(survey_rules_allow($or, [1 => 'a', 2 => 'b']), 'OR: both hold');
+    ok(!survey_rules_allow($or, [1 => 'x', 2 => 'x']), 'OR: neither');
+    // (A and B) or C
+    $mixed = [$rule(1, 'equals', 'a', 1), $rule(2, 'equals', 'b', 1), $rule(3, 'equals', 'c', 2)];
+    ok(survey_rules_allow($mixed, [1 => 'a', 2 => 'b']), '(A and B) or C: A and B');
+    ok(survey_rules_allow($mixed, [3 => 'c']), '(A and B) or C: C');
+    ok(!survey_rules_allow($mixed, [1 => 'a', 3 => 'x']), '(A and B) or C: A alone is not enough');
+    // the order of the rules and of the group numbers does not matter
+    ok(survey_rules_allow(array_reverse($mixed), [3 => 'c']), 'the order of the list is irrelevant');
+    ok(survey_rules_allow([$rule(1, 'equals', 'a', 7), $rule(2, 'equals', 'b', 3)], [2 => 'b']), 'group numbers are only labels');
+});
+
+test('survey_validate_with_rules: only what applies is asked, required, validated and kept', function (): void {
+    $q = static fn (int $id, string $type = 'text', bool $required = false, array $keys = []): array => [
+        'id' => $id, 'type' => $type, 'required' => $required, 'options' => array_map(static fn (string $k): array => ['key' => $k], $keys),
+    ];
+    $rule = static fn (int $source, string $op, ?string $value, array $target, string $type = 'single_choice', int $group = 1): array => $target + [
+        'source_question_id' => $source, 'source_type' => $type, 'operator' => $op, 'value' => $value, 'group_no' => $group,
+    ];
+    $toPage = static fn (int $page): array => ['target_page_id' => $page, 'target_question_id' => null];
+    $toQuestion = static fn (int $question): array => ['target_page_id' => null, 'target_question_id' => $question];
+    // page 1: q1 (yes/no); page 2: q2 required text, only if q1 = yes; page 3: q3 required text; page 4: q4, only if q3 answered
+    $pages = [
+        ['id' => 1, 'questions' => [$q(1, 'single_choice', false, ['yes', 'no'])]],
+        ['id' => 2, 'questions' => [$q(2, 'text', true)]],
+        ['id' => 3, 'questions' => [$q(3, 'text', true)]],
+        ['id' => 4, 'questions' => [$q(4)]],
+    ];
+    $rules = [$rule(1, 'equals', 'yes', $toPage(2))];
+
+    // q1 = no: page 2 is not asked, so its required question does not block, and a sent answer is dropped
+    $r = survey_validate_with_rules($pages, $rules, ['1' => 'no', '2' => 'sneaked in', '3' => 'ok']);
+    same([], $r['errors'], 'a required question on a page that does not apply is not an error');
+    same([1 => 'no', 3 => 'ok'], $r['answers'], 'what was sent for it is dropped, not returned to be stored');
+    same([1 => true, 2 => false, 3 => true, 4 => true], $r['asked'], 'asked: page 2 is not');
+    same('sneaked in', $r['values'][2], 'but it is still shown again if the form is shown again');
+
+    // q1 = yes: it applies and is required
+    $r = survey_validate_with_rules($pages, $rules, ['1' => 'yes', '2' => '  ', '3' => 'ok']);
+    same([2 => 'survey.required_missing'], $r['errors'], 'q1 = yes: the required question is required');
+    $r = survey_validate_with_rules($pages, $rules, ['1' => 'yes', '2' => 'here', '3' => 'ok']);
+    same([], $r['errors'], 'answered');
+    same([1 => 'yes', 2 => 'here', 3 => 'ok'], $r['answers'], 'and kept');
+
+    // nothing answered on page 1: not_equals is true, equals is false (see survey_rule_holds)
+    $r = survey_validate_with_rules($pages, $rules, ['3' => 'ok']);
+    same([], $r['errors'], 'q1 blank with "equals yes": page 2 does not apply');
+    $unless = [$rule(1, 'not_equals', 'no', $toPage(2))];
+    $r = survey_validate_with_rules($pages, $unless, ['3' => 'ok']);
+    same([2 => 'survey.required_missing'], $r['errors'], 'q1 blank with "unless no": page 2 applies (blank is not "no")');
+    $r = survey_validate_with_rules($pages, $unless, ['1' => 'no', '3' => 'ok']);
+    same([], $r['errors'], '"unless no" and the answer is no: it does not apply');
+
+    // a rule on one question
+    $q4 = [$rule(3, 'answered', null, $toQuestion(4), 'text')];
+    $r = survey_validate_with_rules($pages, array_merge($rules, $q4), ['1' => 'no', '3' => 'ok', '4' => 'extra']);
+    same([1 => 'no', 3 => 'ok', 4 => 'extra'], $r['answers'], 'q4 applies, q3 was answered');
+    $r = survey_validate_with_rules($pages, array_merge($rules, $q4), ['1' => 'no', '3' => '   ', '4' => 'extra']);
+    same([3 => 'survey.required_missing'], $r['errors'], 'q3 is required');
+    same([1 => 'no'], $r['answers'], 'q4 does not apply while q3 is blank: dropped');
+
+    // a chain: the rule of page 3 looks at q2, which is itself on a page that did not apply: q2 counts as not answered
+    $chain = [$rule(1, 'equals', 'yes', $toPage(2)), $rule(2, 'answered', null, $toPage(3), 'text')];
+    $r = survey_validate_with_rules($pages, $chain, ['1' => 'no', '2' => 'forged', '3' => 'x']);
+    same([1 => 'no'], $r['answers'], 'chain: page 2 hidden, so q2 is "not answered", so page 3 is hidden as well');
+    same([], $r['errors'], 'and nothing is required there');
+    $r = survey_validate_with_rules($pages, $chain, ['1' => 'yes', '2' => 'real', '3' => 'x']);
+    same([1 => 'yes', 2 => 'real', 3 => 'x'], $r['answers'], 'chain: everything applies');
+
+    // an invalid value is an error only where it is asked
+    $r = survey_validate_with_rules($pages, $rules, ['1' => 'maybe', '3' => 'ok']);
+    same([1 => 'survey.invalid_choice'], $r['errors'], 'an invalid choice is refused');
+    // multiselect source, includes
+    $multi = [
+        ['id' => 1, 'questions' => [$q(1, 'multiselect', false, ['a', 'b'])]],
+        ['id' => 2, 'questions' => [$q(2, 'text', true)]],
+    ];
+    $inc = [$rule(1, 'includes', 'b', $toPage(2), 'multiselect')];
+    same([], survey_validate_with_rules($multi, $inc, ['1' => ['a']])['errors'], 'includes: b not chosen, page 2 not asked');
+    same([2 => 'survey.required_missing'], survey_validate_with_rules($multi, $inc, ['1' => ['a', 'b']])['errors'], 'includes: b chosen, page 2 asked');
+    // the integer source
+    $num = [
+        ['id' => 1, 'questions' => [$q(1, 'integer')]],
+        ['id' => 2, 'questions' => [$q(2, 'text', true)]],
+    ];
+    $age = [$rule(1, 'gte', '18', $toPage(2), 'integer')];
+    same([], survey_validate_with_rules($num, $age, ['1' => '9'])['errors'], '9 is not at least 18, as numbers (as text "9" > "18")');
+    same([2 => 'survey.required_missing'], survey_validate_with_rules($num, $age, ['1' => '30'])['errors'], '30 is');
+});
+
+test('survey_rules_describe: conditions in words, "and" inside a set, "or" between sets, option labels not keys', function (): void {
+    set_locale('en');
+    $shown = [
+        1 => ['prompt' => 'Choice', 'options' => [['key' => 'yes', 'label' => 'Yes, please'], ['key' => 'no', 'label' => 'No']]],
+        2 => ['prompt' => 'Age', 'options' => []],
+    ];
+    $rule = static fn (int $group, int $source, string $op, ?string $value): array => ['group_no' => $group, 'source_question_id' => $source, 'operator' => $op, 'value' => $value];
+    same('', survey_rules_describe([], $shown), 'no rules, no words');
+    $one = survey_rules_describe([$rule(1, 1, 'equals', 'yes')], $shown);
+    ok(str_contains($one, 'Choice') && str_contains($one, 'Yes, please') && !str_contains($one, '“yes”'), 'the label of the option is used, not its key');
+    $and = survey_rules_describe([$rule(1, 1, 'equals', 'yes'), $rule(1, 2, 'gte', '18')], $shown);
+    ok(str_contains($and, ' and ') && str_contains($and, '18') && !str_contains($and, ', or '), 'the same set: and');
+    $or = survey_rules_describe([$rule(2, 2, 'lt', '5'), $rule(1, 1, 'not_answered', null)], $shown);
+    ok(str_contains($or, ', or ') && strpos($or, 'Choice') < strpos($or, 'Age'), 'another set: or, and the sets are in order of their number');
+});
