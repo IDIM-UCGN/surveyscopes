@@ -10,14 +10,15 @@ declare(strict_types=1);
  * @var list<array> $surveyPages pages that have questions: id, title, intro, questions (with prompt and options)
  * @var array<int, string> $fieldErrors question id => message key
  * @var string $startUrl (state 'intro') the address that leads to the questions
- * @var ?string $notice a warning above the questions (a restart) @var ?string $stateField (paged) the signed state
- * @var ?array{n: int, min: int, max: int, first: bool, last: bool} $stepView (state 'step') where the respondent is on the path
- * @var ?list<array> $review (state 'review') the pages on the path: id, n, title, items (prompt, lines)
+ * @var ?string $notice a warning above the questions (a restart)
+ * @var ?array{n: int, first: bool, last: bool} $stepView (state 'step') where the respondent is on the path
+ * @var ?string $backUrl (state 'review') the address of the last page
+ * @var ?list<array> $review (state 'review') the pages on the path: n, title, items (prompt, lines), change (the page's address)
  */
 // What partials/survey-progress.php shows: one step per page; $current is the page being answered, or null
 // while all pages are on this one screen.
 $steps = [];
-foreach ($surveyPages as $index => $surveyPage) {
+foreach ($surveyPages ?? [] as $index => $surveyPage) { // not set for "unavailable", which is rendered before the pages are read
     $hasError = false;
     foreach ($surveyPage['questions'] as $question) {
         $hasError = $hasError || isset($fieldErrors[$question['id']]);

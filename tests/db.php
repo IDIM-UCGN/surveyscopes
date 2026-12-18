@@ -2623,3 +2623,42 @@ test('SurveyRules: a source question must be required, and stays required while 
     ok(Questions::setRequired($s['text2'], $s['survey'], false), 'no rule left: may become optional');
     same(false, Questions::find($s['text2'], $s['survey'])['required'], 'optional now');
 });
+
+test('SurveyDrafts: only the hash is stored; a draft is found only for its survey and user, until it expires', function (): void {
+    $s = rules_test_survey();
+    $other = rules_test_survey();
+    $uid = Users::create('draft-owner@example.org', 'Owner', 'x');
+    $answers = [7 => 'yes', 9 => ['a', 'b'], 11 => "two\nlines ü"];
+    $token = SurveyDrafts::create($s['survey'], null, $answers);
+    ok(SurveyDrafts::isToken($token), 'the token is 32 hex characters');
+    same(0, (int) db()->query("SELECT COUNT(*) FROM survey_drafts WHERE token_hash = '" . $token . "'")->fetchColumn(), 'the token itself is not stored');
+    same(1, (int) db()->query("SELECT COUNT(*) FROM survey_drafts WHERE token_hash = '" . hash('sha256', $token) . "'")->fetchColumn(), 'its hash is');
+    $found = SurveyDrafts::find($s['survey'], null, $token);
+    same($answers, $found['answers'] ?? null, 'found with its answers, exactly (lists, newlines, non-ASCII)');
+    same(null, SurveyDrafts::find($other['survey'], null, $token), 'not for another survey');
+    same(null, SurveyDrafts::find($s['survey'], $uid, $token), 'not for a signed-in user when it is anonymous');
+    same(null, SurveyDrafts::find($s['survey'], null, strtoupper($token)), 'not with another spelling of the token');
+    same(null, SurveyDrafts::find($s['survey'], null, 'not-a-token'), 'not with something that is not a token');
+    // a user's draft is only that user's
+    $mine = SurveyDrafts::create($s['survey'], $uid, [7 => 'no']);
+    same([7 => 'no'], SurveyDrafts::find($s['survey'], $uid, $mine)['answers'] ?? null, 'the user finds their draft');
+    same(null, SurveyDrafts::find($s['survey'], null, $mine), 'nobody else does');
+    // save replaces the answers; delete removes the draft
+    SurveyDrafts::save($found['id'], [7 => 'no']);
+    same([7 => 'no'], SurveyDrafts::find($s['survey'], null, $token)['answers'] ?? null, 'save replaces the answers');
+    SurveyDrafts::delete($found['id']);
+    same(null, SurveyDrafts::find($s['survey'], null, $token), 'deleted');
+    // expiry: an expired draft is not found and is purged by the next create
+    db()->exec("UPDATE survey_drafts SET expires_at = '2000-01-01 00:00:00' WHERE token_hash = '" . hash('sha256', $mine) . "'");
+    same(null, SurveyDrafts::find($s['survey'], $uid, $mine), 'an expired draft is not found');
+    SurveyDrafts::create($s['survey'], null, []);
+    same(0, (int) db()->query("SELECT COUNT(*) FROM survey_drafts WHERE token_hash = '" . hash('sha256', $mine) . "'")->fetchColumn(), 'and purged when the next draft is made');
+    // deleting the survey or the user deletes the drafts
+    SurveyDrafts::create($other['survey'], $uid, [1 => 'x']);
+    Surveys::deleteWithoutResponses($other['survey']);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_drafts WHERE survey_id = ' . $other['survey'])->fetchColumn(), 'deleting the survey removes its drafts');
+    SurveyDrafts::create($s['survey'], $uid, [1 => 'x']);
+    db()->exec('DELETE FROM users WHERE id = ' . $uid);
+    same(0, (int) db()->query('SELECT COUNT(*) FROM survey_drafts WHERE user_id = ' . $uid)->fetchColumn(), 'deleting the user removes their drafts');
+    Surveys::deleteWithoutResponses($s['survey']);
+});

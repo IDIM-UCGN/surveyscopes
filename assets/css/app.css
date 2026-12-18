@@ -967,6 +967,3 @@ a.stat-card:hover {
 .survey-review-items dd {
     margin: 0 0 var(--ss-space-3);
 }
-.survey-step-hint {
-    margin-top: var(--ss-space-3);
-}

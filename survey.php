@@ -72,7 +72,7 @@ foreach ($shown as $i => $q) {
     $shown[$i]['options'] = array_map(static fn (array $o): array => $o + ['label' => $inLocale($o['labels']) ?: $o['key']], $q['options']);
 }
 // Rules: which pages (question groups) and questions apply only under a condition. A survey that has rules is
-// answered page by page (paged mode: signed state, only the pages that apply, a review step); one without rules
+// answered page by page (paged mode: a draft on the server, only the pages that apply, a review step); one without rules
 // stays on one scrolling page as always. Either way the server decides what applies, with the same walk
 // (survey_validate_with_rules()).
 $rules = SurveyRules::listForSurvey($survey['id']);
@@ -103,9 +103,9 @@ $page += [
     'values' => [],
     'error' => null,
     'notice' => null,
-    'stateField' => null,
     'stepView' => null,
     'review' => null,
+    'backUrl' => null,
 ];
 // One response per person in an identified survey, whether they answered as a basic user or as a member
 // (an address added as a member later is still the same person): a second visit gets a neutral message.
@@ -124,9 +124,13 @@ if (!$identified && $formToken === null) {
 }
 
 // Storing the answers (one place for both kinds of survey): the response, or a neutral message if the person was
-// faster in a parallel request, or "unavailable" if the survey was closed or changed meanwhile.
-$store = static function (array $answers) use ($survey, $identified, $user, $locale, $page, $self, $renderAlready): never {
+// faster in a parallel request, or "unavailable" if the survey was closed or changed meanwhile. A paged survey's
+// draft is deleted once the response exists.
+$store = static function (array $answers, ?int $draftId = null) use ($survey, $identified, $user, $locale, $page, $self, $renderAlready): never {
     $id = Responses::submit($survey['id'], $identified ? (int) $user['id'] : null, $identified ? $user['member_id'] : null, $locale, $answers);
+    if ($id !== null && $draftId !== null) {
+        SurveyDrafts::delete($draftId);
+    }
     if ($id === null && $identified && Responses::hasResponded($survey['id'], (int) $user['id'], $user['member_id'])) {
         $renderAlready(); // a parallel request of the same person was faster
     }
@@ -138,56 +142,74 @@ $store = static function (array $answers) use ($survey, $identified, $user, $loc
     exit;
 };
 
-// Paged mode (a survey with rules). The state of the respondent travels in a signed field (src/survey_state.php),
-// the navigation is src/survey_flow.php. Every response is rendered by this closure; $old is the state the request
-// came with (page and answers), shown again if the new one cannot be made.
-$stateUser = $identified ? (int) $user['id'] : 0;
-$renderPaged = static function (array $flow, int $status, ?string $error, ?string $notice, array $old) use ($page, $paged, $slug, $stateUser, $surveyPages, $rulePages, $rules, $formToken): never {
+// Paged mode (a survey with rules): one page per address. The answers given so far are kept on the server in a
+// draft (SurveyDrafts); the address carries its random token, ?d=<token>&p=<page id> for a page and
+// ?d=<token>&review=1 for the review. Every accepted step saves the draft and redirects (303) to the address of
+// the next page, so the browser's own Back and reload work like on any page. The navigation is survey_flow_advance().
+$draftToken = SurveyDrafts::isToken($_GET['d'] ?? null) ? (string) $_GET['d'] : null;
+$draftUser = $identified ? (int) $user['id'] : null;
+$draft = $paged && $draftToken !== null ? SurveyDrafts::find($survey['id'], $draftUser, $draftToken) : null;
+$pageParam = is_string($_GET['p'] ?? null) && preg_match('/\A[0-9]{1,10}\z/', (string) $_GET['p']) === 1 ? (int) $_GET['p'] : null;
+$stepUrl = static function (?string $token, ?int $pageId, bool $review = false) use ($self): string {
+    $query = http_build_query(array_filter(['d' => $token, 'p' => $pageId, 'review' => $review ? '1' : null], static fn ($v): bool => $v !== null));
+    return $self . ($query === '' ? '' : '?' . $query);
+};
+$pagedHeaders = static function (): void {
     header('Cache-Control: no-store');
-    $field = survey_state_encode($slug, $stateUser, $flow['page'], $flow['answers']);
-    if ($field === null) { // over the size cap (or no key): do not go on, show the page the respondent was on
-        $flow = ['show' => 'page', 'page' => $old['page'], 'answers' => $old['answers'], 'errors' => [], 'asked' => $flow['asked']] + $flow;
-        $error = 'survey.state_too_large';
-        $status = 422;
-        $field = survey_state_encode($slug, $stateUser, $flow['page'], $flow['answers']);
-    }
-    if ($field === null) {
-        render('survey', array_replace($page, ['pageTitle' => tr('survey.unavailable_title'), 'state' => 'unavailable']));
-        exit;
-    }
-    $path = survey_pages_on_path($rulePages, $flow['asked']);
-    $data = ['formToken' => $formToken, 'stateField' => $field, 'error' => $error, 'notice' => $notice, 'values' => $flow['values'], 'fieldErrors' => $flow['errors']];
-    if ($flow['show'] === 'review') {
-        $review = [];
-        foreach ($surveyPages as $sp) {
-            if (!in_array($sp['id'], $path, true)) {
-                continue;
-            }
-            $items = [];
-            foreach ($sp['questions'] as $q) {
-                if (!($flow['asked'][$q['id']] ?? false)) {
-                    continue;
-                }
-                $answer = $flow['answers'][$q['id']] ?? null;
-                $labels = array_column($q['options'], 'label', 'key');
-                $lines = $answer === null ? [] : (is_array($answer) ? array_map(static fn (string $k): string => $labels[$k] ?? $k, $answer) : [$q['type'] === 'single_choice' ? ($labels[$answer] ?? $answer) : $answer]);
-                $items[] = ['prompt' => $q['prompt'], 'lines' => $lines, 'multiline' => $q['type'] === 'text'];
-            }
-            $review[] = ['id' => $sp['id'], 'n' => array_search($sp['id'], $path, true) + 1, 'title' => $sp['title'], 'items' => $items];
-        }
-        render('survey', array_replace($page, $data, ['state' => 'review', 'review' => $review]), $status);
-        exit;
-    }
-    // the page to show, with only the questions that apply (a question of it can be hidden by its own rule)
-    $one = array_values(array_filter($surveyPages, static fn (array $sp): bool => $sp['id'] === $flow['page']));
+    header('Referrer-Policy: no-referrer'); // the address carries the draft token
+};
+// One page of the flow, with only the questions that apply to this respondent.
+$renderStep = static function (array $asked, int $pageId, ?string $token, array $values, array $errors = [], int $status = 200, ?string $error = null, ?string $notice = null) use ($page, $surveyPages, $rulePages, $formToken, $stepUrl, $pagedHeaders): never {
+    $pagedHeaders();
+    $path = survey_pages_on_path($rulePages, $asked);
+    $at = array_search($pageId, $path, true);
+    $at = $at === false ? 0 : $at;
+    $one = array_values(array_filter($surveyPages, static fn (array $sp): bool => $sp['id'] === $pageId));
     foreach ($one as $i => $sp) {
-        $one[$i]['questions'] = array_values(array_filter($sp['questions'], static fn (array $q): bool => $flow['asked'][$q['id']] ?? false));
+        $one[$i]['questions'] = array_values(array_filter($sp['questions'], static fn (array $q): bool => $asked[$q['id']] ?? false));
     }
-    $estimate = survey_path_estimate($rulePages, $rules, $flow['asked'], $flow['page']);
-    $stepView = ['n' => $estimate['n'], 'min' => $estimate['min'], 'max' => $estimate['max'], 'first' => ($path[0] ?? null) === $flow['page'], 'last' => ($path === [] ? null : end($path)) === $flow['page']];
-    render('survey', array_replace($page, $data, ['state' => 'step', 'surveyPages' => $one, 'stepView' => $stepView]), $status);
+    render('survey', array_replace($page, [
+        'state' => 'step', 'formToken' => $formToken, 'action' => $stepUrl($token, $pageId), 'surveyPages' => $one,
+        'stepView' => ['n' => $at + 1, 'first' => $at === 0, 'last' => $at === count($path) - 1],
+        'values' => $values, 'fieldErrors' => $errors, 'error' => $error, 'notice' => $notice, 'noIndex' => true, 'noFollow' => true, 'noReferrer' => true,
+    ]), $status);
     exit;
 };
+// The review: every page on the path with its answers, a Change link per page, and the button that sends them.
+$renderReview = static function (array $asked, array $answers, string $token, int $status = 200, ?string $error = null) use ($page, $surveyPages, $rulePages, $formToken, $stepUrl, $pagedHeaders): never {
+    $pagedHeaders();
+    $path = survey_pages_on_path($rulePages, $asked);
+    $review = [];
+    foreach ($surveyPages as $sp) {
+        if (!in_array($sp['id'], $path, true)) {
+            continue;
+        }
+        $items = [];
+        foreach ($sp['questions'] as $q) {
+            if (!($asked[$q['id']] ?? false)) {
+                continue;
+            }
+            $answer = $answers[$q['id']] ?? null;
+            $labels = array_column($q['options'], 'label', 'key');
+            $lines = $answer === null ? [] : (is_array($answer) ? array_map(static fn (string $k): string => $labels[$k] ?? $k, $answer) : [$q['type'] === 'single_choice' ? ($labels[$answer] ?? $answer) : $answer]);
+            $items[] = ['prompt' => $q['prompt'], 'lines' => $lines, 'multiline' => $q['type'] === 'text'];
+        }
+        $review[] = ['n' => array_search($sp['id'], $path, true) + 1, 'title' => $sp['title'], 'items' => $items, 'change' => $stepUrl($token, $sp['id'])];
+    }
+    render('survey', array_replace($page, [
+        'state' => 'review', 'formToken' => $formToken, 'action' => $stepUrl($token, null, true), 'review' => $review,
+        'backUrl' => $path === [] ? null : $stepUrl($token, (int) end($path)),
+        'error' => $error, 'noIndex' => true, 'noFollow' => true, 'noReferrer' => true,
+    ]), $status);
+    exit;
+};
+// The first page, without a draft: a fresh start (with a notice if a draft was expected but is not there).
+$renderStart = static function (?string $notice = null) use ($rulePages, $rules, $renderStep): never {
+    $walk = survey_validate_with_rules($rulePages, $rules, []);
+    $path = survey_pages_on_path($rulePages, $walk['asked']);
+    $renderStep($walk['asked'], (int) ($path[0] ?? ($rulePages[0]['id'] ?? 0)), null, [], [], 200, null, $notice);
+};
+
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $validToken = $identified ? csrf_verify() : survey_form_verify($slug, $_POST['_form'] ?? null);
     if (!$validToken) {
@@ -198,46 +220,59 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     // A step of the paged flow, but the survey has no rules any more (an administrator removed the last one while
     // the respondent was answering): it carries only one page of answers and must not be taken as a whole
     // submission. Start again on the single page, with a notice.
-    if (!$paged && isset($_POST['_state'])) {
+    if (!$paged && (isset($_GET['d']) || $pageParam !== null || isset($_GET['review']))) {
         header('Cache-Control: no-store');
         render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'notice' => 'survey.state_restart']), 200);
-        exit;
-    }
-    // The form ends with _end. If it is missing, PHP cut the request off (max_input_vars) and answers are lost:
-    // refuse before anything is counted or stored (this also keeps the throttle untouched).
-    if (!$paged && ($_POST['_end'] ?? null) !== '1') {
-        header('Cache-Control: no-store');
-        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => 'survey.submit_incomplete']), 422);
         exit;
     }
     if ($already) {
         $renderAlready();
     }
     if ($paged) {
-        // One step of the paged flow. A state that is missing, forged, expired or from another survey or user is
-        // not trusted: the respondent starts again on the first page (with what is said in the notice). A refused
-        // answer is never a restart: the page is shown again, with the errors and what was typed.
-        $state = survey_state_decode($slug, $stateUser, $_POST['_state'] ?? null);
-        if ($state === null) {
-            $flow = survey_flow_advance($rulePages, $rules, [], 0, 'next', []);
-            $renderPaged($flow, 200, null, 'survey.state_restart', ['page' => 0, 'answers' => []]);
+        // A draft that is expired, or of another survey or user, is not there: start again with a notice. So does a
+        // post without a page (the single-page form, opened before the survey got its first rule).
+        $isReview = isset($_GET['review']);
+        if ((isset($_GET['d']) && $draft === null) || ($isReview && $draft === null) || (!$isReview && $pageParam === null)) {
+            $renderStart('survey.state_restart');
         }
-        $old = ['page' => $state['page'], 'answers' => $state['answers']];
-        if (($_POST['_end'] ?? null) !== '1') { // the request was cut off: nothing of it is used
-            $flow = survey_flow_advance($rulePages, $rules, $state['answers'], $state['page'], 'goto:' . $state['page'], []);
-            $renderPaged($flow, 422, 'survey.submit_incomplete', null, $old);
-        }
-        $nav = is_string($_POST['nav'] ?? null) ? $_POST['nav'] : 'next';
-        $flow = survey_flow_advance($rulePages, $rules, $state['answers'], $state['page'], $nav, is_array($_POST['q'] ?? null) ? $_POST['q'] : []);
-        if ($flow['show'] === 'submit') {
-            // Only the final submission counts for the throttle (the steps before it store nothing).
-            if (!$identified && survey_submission_throttled()) {
-                $flow['show'] = 'review';
-                $renderPaged($flow, 429, 'survey.throttled', null, $old);
+        $saved = $draft['answers'] ?? [];
+        $before = survey_validate_with_rules($rulePages, $rules, $saved);
+        $path = survey_pages_on_path($rulePages, $before['asked']);
+        $current = $isReview ? (int) end($path) : (int) $pageParam;
+        // The form ends with _end. If it is missing, PHP cut the request off (max_input_vars): nothing of it is used.
+        if (($_POST['_end'] ?? null) !== '1') {
+            if ($isReview) {
+                $renderReview($before['asked'], $before['answers'], (string) $draftToken, 422, 'survey.submit_incomplete');
             }
-            $store($flow['answers']);
+            $renderStep($before['asked'], in_array($current, $path, true) ? $current : (int) ($path[0] ?? 0), $draftToken, $before['values'], [], 422, 'survey.submit_incomplete');
         }
-        $renderPaged($flow, $flow['refused'] ? 422 : 200, $flow['refused'] ? survey_first_error($flow['errors']) : null, null, $old);
+        $nav = $isReview ? 'submit' : (($_POST['nav'] ?? null) === 'back' ? 'back' : 'next');
+        $flow = survey_flow_advance($rulePages, $rules, $saved, $current, $nav, is_array($_POST['q'] ?? null) ? $_POST['q'] : []);
+        if ($flow['refused']) { // the page is shown again with what was typed; the draft does not change
+            $renderStep($flow['asked'], $flow['page'], $draftToken, $flow['values'], $flow['errors'], 422, survey_first_error($flow['errors']));
+        }
+        if ($flow['show'] === 'submit') {
+            // Only the final submission counts for the throttle (the steps before it store no response).
+            if (!$identified && survey_submission_throttled()) {
+                $renderReview($flow['asked'], $flow['answers'], (string) $draftToken, 429, 'survey.throttled');
+            }
+            $store($flow['answers'], $draft['id']);
+        }
+        if ($draft === null) {
+            $draftToken = SurveyDrafts::create($survey['id'], $draftUser, $flow['answers']);
+        } else {
+            SurveyDrafts::save($draft['id'], $flow['answers']);
+        }
+        $pagedHeaders();
+        header('Location: ' . ($flow['show'] === 'review' ? $stepUrl($draftToken, null, true) : $stepUrl($draftToken, $flow['page'])), true, 303);
+        exit;
+    }
+    // The form ends with _end. If it is missing, PHP cut the request off (max_input_vars) and answers are lost:
+    // refuse before anything is counted or stored (this also keeps the throttle untouched).
+    if (($_POST['_end'] ?? null) !== '1') {
+        header('Cache-Control: no-store');
+        render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken, 'error' => 'survey.submit_incomplete']), 422);
+        exit;
     }
     if (!$identified && survey_submission_throttled()) {
         header('Cache-Control: no-store');
@@ -267,12 +302,24 @@ if (isset($_GET['thanks'])) {
 // A survey with a description opens on an introduction: title, description and a Participate button that leads
 // to the questions (?start=1). Without a description there is nothing to introduce, so the plain address shows the
 // questions (maintainer decision, 18.12.2026: keep it simple). The introduction is not a step of the survey (it is
-// not one of the pages counted in "Page N of M"). A refused submission above goes straight back to the questions.
-if ($hasIntro && !isset($_GET['start'])) {
+// not one of the pages counted in "Page N"). The addresses of a paged survey's pages never show it.
+if ($hasIntro && !isset($_GET['start']) && !isset($_GET['d']) && $pageParam === null && !isset($_GET['review'])) {
     render('survey', array_replace($page, ['state' => 'intro', 'startUrl' => $self . '?start=1']));
     exit;
 }
-if ($paged) { // no state yet: the first page of the path (the plain address and ?start=1 are the same page)
-    $renderPaged(survey_flow_advance($rulePages, $rules, [], 0, 'next', []), 200, null, null, ['page' => 0, 'answers' => []]);
+if ($paged) {
+    if (isset($_GET['d']) && $draft === null) { // expired, unknown, or of another user: start again, with a notice
+        $renderStart('survey.state_restart');
+    }
+    if ($draft === null) { // not started yet: the first page (the plain address and ?start=1 are the same page)
+        $renderStart();
+    }
+    $walk = survey_validate_with_rules($rulePages, $rules, $draft['answers']);
+    if (isset($_GET['review'])) {
+        $renderReview($walk['asked'], $walk['answers'], (string) $draftToken);
+    }
+    $path = survey_pages_on_path($rulePages, $walk['asked']);
+    // a page that is not on the path (any more) shows the first page
+    $renderStep($walk['asked'], in_array($pageParam, $path, true) ? (int) $pageParam : (int) ($path[0] ?? 0), $draftToken, $walk['values']);
 }
 render('survey', array_replace($page, ['state' => 'form', 'formToken' => $formToken]));

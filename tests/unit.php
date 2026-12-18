@@ -1380,69 +1380,6 @@ test('survey_validate_with_rules: only what applies is asked, required, validate
     same([2 => 'survey.required_missing'], survey_validate_with_rules($num, $age, ['1' => '30'])['errors'], '30 is');
 });
 
-test('survey state: signed per survey and user, expires, capped, strict about its shape', function (): void {
-    $key = $GLOBALS['ss_config']['app_key'] ?? null;
-    set_config('app_key', str_repeat('k', 40));
-    $answers = [3 => 'yes', 4 => ['a', 'b'], 7 => "Zwei\nZeilen, ünïcode „“"];
-    $field = survey_state_encode('slug-one', 0, 12, $answers);
-    ok(is_string($field) && preg_match('/\A[A-Za-z0-9_-]+\.[0-9a-f]{64}\z/', $field) === 1, 'format: base64url json, a dot, an HMAC');
-    same(['page' => 12, 'answers' => $answers], survey_state_decode('slug-one', 0, $field), 'round trip, answers exactly as they were (lists, newlines, non-ASCII)');
-    same(['page' => 0, 'answers' => []], survey_state_decode('slug-one', 0, survey_state_encode('slug-one', 0, 0, [])), 'an empty state');
-    // what the signature binds
-    same(null, survey_state_decode('slug-two', 0, $field), 'not valid for another survey');
-    same(null, survey_state_decode('slug-one', 5, $field), 'not valid for another user');
-    [$payload, $mac] = explode('.', $field);
-    $flipped = ($payload[0] === 'A' ? 'B' : 'A') . substr($payload, 1);
-    same(null, survey_state_decode('slug-one', 0, $flipped . '.' . $mac), 'a changed payload');
-    same(null, survey_state_decode('slug-one', 0, $payload . '.' . str_repeat('0', 64)), 'a wrong MAC');
-    same(null, survey_state_decode('slug-one', 0, $payload), 'no MAC');
-    same(null, survey_state_decode('slug-one', 0, ''), 'empty');
-    same(null, survey_state_decode('slug-one', 0, ['x']), 'an array');
-    same(null, survey_state_decode('slug-one', 0, null), 'null');
-    // expiry
-    $old = survey_state_encode('slug-one', 0, 1, [], time() - SS_SURVEY_FORM_SECONDS - 10);
-    same(null, survey_state_decode('slug-one', 0, $old), 'expired');
-    ok(survey_state_decode('slug-one', 0, survey_state_encode('slug-one', 0, 1, [], time() - SS_SURVEY_FORM_SECONDS + 100)) !== null, 'not yet expired');
-    // the key
-    set_config('app_key', str_repeat('z', 40));
-    same(null, survey_state_decode('slug-one', 0, $field), 'not valid after the key changed');
-    set_config('app_key', 'short');
-    same(null, survey_state_encode('slug-one', 0, 1, []), 'no state without a usable app_key');
-    same(null, survey_state_decode('slug-one', 0, $field), 'and nothing decodes');
-    set_config('app_key', str_repeat('k', 40));
-    // the shape: correctly signed, but not what this code writes
-    $sign = static fn (string $json): string => ($p = survey_state_b64_encode($json)) . '.' . auth_hmac(SS_SURVEY_STATE_CONTEXT, 'slug-one|0|' . $p);
-    $future = time() + 600;
-    ok(survey_state_decode('slug-one', 0, $sign('{"v":1,"exp":' . $future . ',"page":1,"a":{}}')) !== null, 'a hand-made state of the right shape is accepted (control)');
-    foreach ([
-        'wrong version' => '{"v":2,"exp":' . $future . ',"page":1,"a":{}}',
-        'no version' => '{"exp":' . $future . ',"page":1,"a":{}}',
-        'page is a string' => '{"v":1,"exp":' . $future . ',"page":"1","a":{}}',
-        'negative page' => '{"v":1,"exp":' . $future . ',"page":-1,"a":{}}',
-        'exp is a string' => '{"v":1,"exp":"' . $future . '","page":1,"a":{}}',
-        'answers is a string' => '{"v":1,"exp":' . $future . ',"page":1,"a":"x"}',
-        'an answer is a number' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"3":5}}',
-        'an answer is null' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"3":null}}',
-        'a question id that is not a number' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"x":"y"}}',
-        'a list with a number in it' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"3":["a",2]}}',
-        'a list that is an object' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"3":{"k":"a"}}}',
-        'nested too deep' => '{"v":1,"exp":' . $future . ',"page":1,"a":{"3":[["a"]]}}',
-        'not json' => 'nope',
-        'a number' => '5',
-    ] as $name => $json) {
-        same(null, survey_state_decode('slug-one', 0, $sign($json)), 'correctly signed, but refused: ' . $name);
-    }
-    // the size cap: the json is at most SS_SURVEY_STATE_MAX bytes
-    $fits = [1 => str_repeat('a', SS_SURVEY_STATE_MAX - 200)];
-    $big = survey_state_encode('slug-one', 0, 1, $fits);
-    ok($big !== null && survey_state_decode('slug-one', 0, $big) !== null, 'a state just under the cap is made and read');
-    same(null, survey_state_encode('slug-one', 0, 1, [1 => str_repeat('a', SS_SURVEY_STATE_MAX)]), 'a state over the cap is not made (nothing is cut off)');
-    same(null, survey_state_encode('slug-one', 0, 1, [1 => str_repeat('ü', SS_SURVEY_STATE_MAX / 2)]), 'the cap counts bytes, not characters');
-    $huge = $sign('{"v":1,"exp":' . $future . ',"page":1,"a":{"1":"' . str_repeat('a', SS_SURVEY_STATE_MAX) . '"}}');
-    same(null, survey_state_decode('slug-one', 0, $huge), 'a correctly signed state over the cap is not looked at either');
-    set_config('app_key', $key);
-});
-
 /**
  * The layout of the flow tests, one that the editor could make (a source is always on an earlier page):
  * page 1: q1 yes/no, required. Page 2: q2, required; the page only if q1 = yes. Page 3: q3, optional.
@@ -1477,33 +1414,7 @@ test('survey_pages_on_path: a page is on the path if a question of it is asked; 
     same([1, 2], survey_pages_on_path($own, survey_validate_with_rules($own, $ownRules, ['1' => 'a'])['asked']), 'and shown once it applies');
 });
 
-test('survey_path_estimate: "Page N of M" when the length is known, "of up to M" when a later answer can still change it', function (): void {
-    [$pages, $rules] = unit_flow_fixture();
-    $est = static function (array $given, int $current) use ($pages, $rules): array {
-        $e = survey_path_estimate($pages, $rules, survey_validate_with_rules($pages, $rules, $given)['asked'], $current);
-        return [$e['n'], $e['min'], $e['max']];
-    };
-    // the answers of the page being shown do not count yet: the respondent is still giving them
-    same([1, 2, 4], $est(['1' => 'yes'], 1), 'page 1: page 2 depends on q1, which is on this page: undecided; page 3 is sure; page 4 depends on q3: undecided');
-    same([1, 2, 4], $est([], 1), 'the same before anything was answered');
-    same([2, 3, 4], $est(['1' => 'yes', '2' => 'x'], 2), 'page 2: q1 is answered, page 2 is on the path (N = 2), page 3 is sure, page 4 still depends on q3');
-    same([2, 2, 3], $est(['1' => 'no'], 3), 'page 3 reached by skipping page 2: second page; page 4 depends on q3 on this very page: undecided');
-    same([2, 2, 3], $est(['1' => 'no', '3' => 'x'], 3), 'even with q3 filled in (it is still being answered)');
-    same([3, 3, 3], $est(['1' => 'no', '3' => 'x', '4' => 'y'], 4), 'the last page: all answered before it, the length is fixed');
-    same([4, 4, 4], $est(['1' => 'yes', '2' => 'x', '3' => 'y'], 4), 'the last page, reached through page 2: the fourth page');
-    same(['n' => 0, 'min' => 0, 'max' => 0], survey_path_estimate($pages, $rules, [], 99), 'a page that is not in the layout');
-    // a survey whose rules cannot change anything ahead is fixed from the start
-    $flat = [['id' => 1, 'questions' => [['id' => 1, 'type' => 'text', 'required' => false, 'options' => []]]], ['id' => 2, 'questions' => [['id' => 2, 'type' => 'text', 'required' => false, 'options' => []]]]];
-    $e = survey_path_estimate($flat, [], survey_validate_with_rules($flat, [], [])['asked'], 1);
-    same([1, 2, 2], [$e['n'], $e['min'], $e['max']], 'no rules: "Page 1 of 2"');
-    // a question rule (not a page rule) with a later source counts the same way
-    $qr = [['id' => 1, 'questions' => [['id' => 1, 'type' => 'text', 'required' => false, 'options' => []]]], ['id' => 2, 'questions' => [['id' => 2, 'type' => 'text', 'required' => false, 'options' => []]]], ['id' => 3, 'questions' => [['id' => 3, 'type' => 'text', 'required' => false, 'options' => []]]]];
-    $qrRules = [['target_page_id' => null, 'target_question_id' => 3, 'group_no' => 1, 'source_question_id' => 2, 'source_type' => 'text', 'operator' => 'answered', 'value' => null]];
-    $e = survey_path_estimate($qr, $qrRules, survey_validate_with_rules($qr, $qrRules, [])['asked'], 1);
-    same([1, 2, 3], [$e['n'], $e['min'], $e['max']], 'a question rule that looks at page 2: from page 1, page 3 is undecided');
-});
-
-test('survey_flow_advance: next, back, goto and submit over the same walk; a refusal never moves; forged fields of other pages are ignored', function (): void {
+test('survey_flow_advance: next, back and submit over the same walk; a refusal never moves; forged fields of other pages are ignored', function (): void {
     [$pages, $rules] = unit_flow_fixture();
     $go = static fn (array $state, int $page, string $nav, array $posted = []): array => survey_flow_advance($pages, $rules, $state, $page, $nav, $posted);
     // the entry: no state, no page: the first page of the path
@@ -1545,13 +1456,8 @@ test('survey_flow_advance: next, back, goto and submit over the same walk; a ref
     same([1 => 'no', 3 => 'x', 4 => 'four'], $r['answers'], 'q1 changed to no: the answer of page 2 is dropped; pages 3 and 4 still apply and keep theirs');
     $r = $go([1 => 'no', 3 => 'x'], 1, 'next', ['1' => 'yes']);
     same(['page', 2], [$r['show'], $r['page']], 'and back to yes: page 2 is asked again');
-    // goto: only a page on the path, else the first; nothing is taken from the posted fields
-    $state = [1 => 'no', 3 => 'x'];
-    same(['page', 1], [$go($state, 3, 'goto:1')['show'], $go($state, 3, 'goto:1')['page']], 'goto a page on the path');
-    same(4, $go($state, 3, 'goto:4')['page'], 'goto a later page on the path');
-    same(1, $go($state, 3, 'goto:2')['page'], 'goto a page that is skipped: the first page');
-    same(1, $go($state, 3, 'goto:77')['page'], 'goto a page that does not exist');
-    same($state, $go($state, 3, 'goto:1', ['3' => 'forged'])['answers'], 'goto takes nothing from the posted fields');
+    // an unknown nav is a next (goto: is not a navigation any more; the review links to the pages)
+    same($go([1 => 'no'], 3, 'next', ['3' => 'x']), $go([1 => 'no'], 3, 'goto:1', ['3' => 'x']), 'goto:<id> is treated as next');
     // submit: everything is walked again
     $r = $go([1 => 'no'], 3, 'submit');
     same(['submit', [1 => 'no']], [$r['show'], $r['answers']], 'submit stores the walk answers');
@@ -1564,32 +1470,6 @@ test('survey_flow_advance: next, back, goto and submit over the same walk; a ref
     same('review', $r['show'], 'an unknown nav is next');
     $r = $go([1 => 'no', 3 => 'x'], 99, 'next', ['3' => 'forged']);
     same(['page', 1, [1 => 'no', 3 => 'x']], [$r['show'], $r['page'], $r['answers']], 'a current page that is not in the survey: the first page, the valid answers kept, nothing posted taken');
-});
-
-test('survey_state_encode: the cap is exactly SS_SURVEY_STATE_MAX bytes of json: that many is made and read back, one more is not', function (): void {
-    $key = $GLOBALS['ss_config']['app_key'] ?? null;
-    set_config('app_key', str_repeat('k', 40));
-    $jsonLength = static function (string $state): int {
-        return strlen((string) survey_state_b64_decode(explode('.', $state)[0]));
-    };
-    $base = [1 => str_repeat('a', 5000), 2 => str_repeat('a', 5000)];
-    $base[3] = '';
-    $empty = survey_state_encode('slug-one', 0, 1, $base);
-    $overhead = $jsonLength((string) $empty);
-    $answers = [];
-    for ($i = 1; $i <= 12; $i++) {
-        $answers[$i] = str_repeat('a', 5000);
-    }
-    $answers[13] = '';
-    $withEmpty = $jsonLength((string) survey_state_encode('slug-one', 0, 1, $answers));
-    $answers[13] = str_repeat('b', SS_SURVEY_STATE_MAX - $withEmpty);
-    $exact = survey_state_encode('slug-one', 0, 1, $answers);
-    ok($exact !== null, 'a json of exactly the cap is made');
-    same(SS_SURVEY_STATE_MAX, $jsonLength((string) $exact), 'and it is exactly that long (the test measures what it claims)');
-    same($answers, survey_state_decode('slug-one', 0, $exact)['answers'] ?? null, 'and it is read back');
-    $answers[13] .= 'b';
-    same(null, survey_state_encode('slug-one', 0, 1, $answers), 'one byte more is not made');
-    set_config('app_key', $key);
 });
 
 test('survey_flow_advance: a question of the page that is not posted is cleared; a refusal keeps the old answers, not the new ones', function (): void {
