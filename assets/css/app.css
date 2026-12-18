@@ -50,6 +50,9 @@
     --ss-radius-sm: 8px;
     --ss-radius-md: 10px;
     --ss-radius-pill: 999px;
+    /* Edge of an input, select, checkbox or radio: the ink mixed into the field colour, so it keeps
+       3:1 against the white field in every scheme (--ss-border is for cards and dividers only). */
+    --ss-control-border: color-mix(in srgb, var(--ss-ink) 55%, var(--ss-surface));
 
     --bs-primary: var(--ss-accent);
     --bs-primary-rgb: var(--ss-accent-rgb);
@@ -288,6 +291,57 @@ body {
 .survey-list {
     border-radius: var(--ss-radius);
 }
+.survey-item {
+    padding: 0;
+}
+.survey-item > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--ss-space-4);
+    padding: var(--ss-space-4) var(--ss-space-5);
+    cursor: pointer;
+    list-style: none;
+}
+.survey-item-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--ss-text-lg);
+    font-weight: var(--ss-weight-semibold);
+}
+.survey-item > summary::-webkit-details-marker {
+    display: none;
+}
+/* the cue that a row opens: a chevron in the accent colour that turns when it is open */
+.survey-item > summary::after {
+    content: "";
+    flex: none;
+    width: .6rem;
+    height: .6rem;
+    border-right: 2px solid var(--ss-accent);
+    border-bottom: 2px solid var(--ss-accent);
+    transform: rotate(45deg);
+    transition: transform .15s ease;
+}
+.survey-item[open] > summary::after {
+    transform: rotate(-135deg);
+}
+.survey-item:not([open]) > summary:hover,
+.survey-item:not([open]):focus-within {
+    background: var(--ss-accent-wash);
+}
+.survey-item > summary:focus-visible {
+    outline: 2px solid var(--ss-accent);
+    outline-offset: -2px;
+}
+.survey-item[open] {
+    background: var(--ss-accent-soft);
+}
+.survey-item-body {
+    padding: 0 var(--ss-space-5) var(--ss-space-4);
+}
+.survey-item-body p {
+    margin-bottom: var(--ss-space-3);
+}
 
 .empty-state {
     background: var(--ss-surface);
@@ -357,12 +411,116 @@ body {
 .form-control,
 .form-select {
     border-radius: var(--ss-radius-md);
-    border-color: var(--ss-border);
+    border-color: var(--ss-control-border);
 }
 .form-control:focus,
 .form-select:focus {
     border-color: var(--ss-accent);
     box-shadow: 0 0 0 .2rem rgba(var(--ss-accent-rgb), .15);
+}
+/* Checkboxes and radios: Bootstrap compiles its own blue into these rules, so the scheme is applied here. */
+.form-check-input {
+    border-color: var(--ss-control-border);
+}
+.form-check-input:checked {
+    background-color: var(--ss-accent);
+    border-color: var(--ss-accent);
+}
+.form-check-input:focus {
+    border-color: var(--ss-accent);
+    box-shadow: 0 0 0 .2rem rgba(var(--ss-accent-rgb), .25);
+}
+
+/* Public survey page: one reading column; pages are sections; options are whole-row targets */
+.survey-shell {
+    max-width: 46rem;
+    margin-inline: auto;
+}
+.survey-steps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ss-space-2);
+    list-style: none;
+    margin: 0 0 var(--ss-space-5);
+    padding: 0;
+}
+.survey-steps a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 var(--ss-space-2);
+    border: 1px solid var(--ss-control-border);
+    border-radius: var(--ss-radius-pill);
+    color: var(--ss-ink);
+    font-size: var(--ss-text-sm);
+    font-weight: var(--ss-weight-semibold);
+    text-decoration: none;
+}
+.survey-steps a:hover,
+.survey-steps a:focus-visible {
+    background: var(--ss-accent-soft);
+    border-color: var(--ss-accent);
+}
+.survey-steps a[aria-current="step"] {
+    background: var(--ss-accent);
+    border-color: var(--ss-accent);
+    color: var(--ss-surface);
+}
+.survey-steps a.has-error {
+    border-color: var(--bs-danger);
+    color: var(--bs-danger);
+}
+.survey-page {
+    scroll-margin-top: var(--ss-space-6);
+}
+.survey-page + .survey-page {
+    margin-top: var(--ss-space-6);
+    padding-top: var(--ss-space-6);
+    border-top: 1px solid var(--ss-border);
+}
+.survey-page-eyebrow {
+    margin: 0 0 var(--ss-space-1);
+    color: var(--ss-muted);
+    font-size: var(--ss-text-xs);
+    font-weight: var(--ss-weight-semibold);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+.survey-page-title {
+    margin-bottom: var(--ss-space-2);
+}
+.survey-page-intro {
+    margin-bottom: var(--ss-space-4);
+}
+.survey-page .form-check {
+    position: relative;
+    min-height: 0;
+    margin-bottom: var(--ss-space-1);
+    padding-left: 0;
+    border-radius: var(--ss-radius-md);
+}
+.survey-page .form-check-input {
+    position: absolute;
+    top: 50%;
+    left: var(--ss-space-3);
+    float: none;
+    margin: 0;
+    transform: translateY(-50%);
+}
+.survey-page .form-check-label {
+    display: block;
+    padding: var(--ss-space-2) var(--ss-space-3) var(--ss-space-2) calc(var(--ss-space-3) + 1.5em + var(--ss-space-2));
+    border-radius: inherit;
+    cursor: pointer;
+}
+.survey-page .form-check:hover {
+    background: var(--ss-accent-wash);
+}
+.survey-page .form-check:has(.form-check-input:checked) {
+    background: var(--ss-accent-soft);
 }
 .card {
     border-color: var(--ss-border);

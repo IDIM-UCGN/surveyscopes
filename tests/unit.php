@@ -1002,6 +1002,30 @@ test('app.css: every colour comes from a token; each scheme redefines each colou
             ok(!str_contains($block, '--ss-' . $token . ':'), 'a scheme does not redefine the scale: ' . $scheme . ' ' . $token);
         }
     }
+
+    // Form controls follow the scheme. Bootstrap compiles its own blue into checked and focused checkboxes
+    // and radios, so those rules are restated here from the accent; the edge of every control is the
+    // control border (derived from the ink, so it follows each scheme and keeps its contrast).
+    ok(preg_match('/^\s*--ss-control-border:\s*color-mix\(in srgb, var\(--ss-ink\) (\d+)%, var\(--ss-surface\)\)/m', $root, $mix) === 1 && (int) $mix[1] >= 50, '--ss-control-border is the ink mixed into the field colour, at least half');
+    foreach ($blocks as $scheme => $block) {
+        ok(!str_contains($block, '--ss-control-border'), 'a scheme does not redefine the control border: ' . $scheme);
+    }
+    $rule = static fn (string $selector): string => preg_match('/(?:^|[}\/])\s*' . preg_quote($selector, '/') . '\s*\{([^}]*)\}/', $css, $m) === 1 ? $m[1] : '';
+    ok(str_contains($rule('.form-check-input:checked'), 'background-color: var(--ss-accent)') && str_contains($rule('.form-check-input:checked'), 'border-color: var(--ss-accent)'), 'a checked checkbox or radio is drawn in the accent');
+    ok(str_contains($rule('.form-check-input:focus'), 'var(--ss-accent)') && str_contains($rule('.form-check-input:focus'), 'var(--ss-accent-rgb)'), 'and so is its focus ring');
+    foreach (['.form-check-input'] as $selector) {
+        ok(str_contains($rule($selector), 'border-color: var(--ss-control-border)'), $selector . ' has the control border');
+    }
+    ok(preg_match('/\.form-control,\s*\.form-select\s*\{[^}]*border-color:\s*var\(--ss-control-border\)/', $css) === 1, 'inputs and selects have the control border');
+    ok(!str_contains($css, '#0d6efd') && !str_contains($css, '13, 110, 253'), 'Bootstrap\'s own blue is not written into the theme');
+    ok(preg_match('/\.survey-shell\s*\{[^}]*max-width:\s*46rem[^}]*margin-inline:\s*auto/', $css) === 1, 'the survey column is centred by its own rule, not by the grid');
+    // the list of public surveys: rows that look clickable
+    ok(preg_match('/\.survey-item\[open\]\s*\{[^}]*var\(--ss-accent-soft\)/', $css) === 1, 'an open survey in the list is tinted');
+    ok(preg_match('/\.survey-item:not\(\[open\]\) > summary:hover[^{]*\{[^}]*var\(--ss-accent-wash\)/', $css) === 1, 'a closed row has a hover state');
+    ok(preg_match('/\.survey-item > summary::after\s*\{[^}]*border-right:[^;}]*var\(--ss-accent\)[^}]*border-bottom:[^;}]*var\(--ss-accent\)/', $css) === 1 && preg_match('/\.survey-item > summary::after\s*\{[^}]*rotate\(45deg\)/', $css) === 1 && preg_match('/\.survey-item\[open\] > summary::after\s*\{[^}]*rotate\(-135deg\)/', $css) === 1, 'a chevron in the accent colour shows that a row opens, and turns over when it is open');
+    ok(preg_match('/\.survey-item > summary\s*\{[^}]*padding:\s*var\(--ss-space-4\) var\(--ss-space-5\)[^}]*cursor:\s*pointer/', $css) === 1 && preg_match('/\.survey-item-title\s*\{[^}]*var\(--ss-text-lg\)/', $css) === 1, 'rows have generous padding and a larger title, from the tokens');
+    $separator = $rule('.survey-page + .survey-page');
+    ok(str_contains($separator, 'border-top: 1px solid var(--ss-border)') && str_contains($separator, 'padding-top: var(--ss-space-6)') && str_contains($separator, 'margin-top: var(--ss-space-6)'), 'a page after the first is set off by a rule and space, whether or not it has a title');
 });
 
 test('admin search destinations: a hand-kept list, so every entry must still lead somewhere and have its words in both languages', function (): void {
