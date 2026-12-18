@@ -180,6 +180,11 @@ and as favicon. Instances replace it via their overlay (same path).
 The default theme (`assets/css/app.css`) is a modern green design on top of
 Bootstrap, built from `--ss-*` CSS custom properties. Instances adjust it with
 a stylesheet referenced by the `custom_css` config key that overrides those tokens.
+The colour scheme sets the accent as `--ss-accent`, `-dark`, `-soft`, `-wash` and the
+two `-rgb` triplets (these were called `--ss-green*` until the colour schemes made the
+name wrong; a `custom_css` that still overrides the old names has no effect). Spacing,
+type size, weight and radius come from the scale in `:root` (`--ss-space-1`..`6`,
+`--ss-text-xs`..`2xl`, `--ss-weight-*`, `--ss-radius-*`); no scheme redefines it.
 
 ### Instance seed: initial content as user data
 
