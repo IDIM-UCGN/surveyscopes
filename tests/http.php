@@ -1432,6 +1432,28 @@ function http_form_token(string $html): string
     return preg_match('/name="_form" value="([^"]+)"/', $html, $m) === 1 ? html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8') : '';
 }
 
+/** The value of a hidden input of a page ('' if there is none), decoded. */
+function http_hidden(string $html, string $name): string
+{
+    return preg_match('/<input type="hidden" name="' . preg_quote($name, '/') . '" value="([^"]*)"/', $html, $m) === 1 ? html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8') : '';
+}
+
+/**
+ * One step of a paged survey (a survey with rules): post the form of the page in $html, as the browser would, with
+ * the button $nav ('next', 'back', 'submit', 'goto:<page id>') and the answers $q (question id => answer). The
+ * tokens and the signed state come from the page; $omit names fields to leave out (to test a truncated post).
+ */
+function http_step(array &$jar, string $path, string $html, string $nav, array $q = [], array $omit = [], array $replace = []): array
+{
+    $form = ['_state' => http_hidden($html, '_state'), '_end' => '1', 'nav' => $nav, 'q' => $q];
+    $form += http_hidden($html, '_form') !== '' ? ['_form' => http_hidden($html, '_form')] : ['_csrf' => http_csrf($html)];
+    $form = $replace + $form;
+    foreach ($omit as $name) {
+        unset($form[$name]);
+    }
+    return http_request('POST', $path, $form, $jar);
+}
+
 /** Create a survey through the admin form; returns its row. */
 function http_survey_create(array &$jar, string $title, string $mode, bool $public, string $locale = 'en'): array
 {
@@ -3246,29 +3268,15 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
     $r = http_survey_post($jar, $id, ['action' => 'delete_option', 'question_id' => (string) $choice, 'option_id' => (string) $options['yes']]);
     ok($said($r, 'survey.rule_option_in_use'), 'an option a condition names cannot be deleted');
 
-    // the public form
+    // the public form: a survey with rules is answered page by page, with a signed state
     $r = http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous']);
     ok(http_survey_ok($r), 'opened');
     $public = '/en/survey/' . $survey['slug'];
     $anon = [];
-    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
-    $token = http_form_token($html);
-    ok(str_contains($html, 'This group only applies if: “Choice” is “Yes”.'), 'the group says when it applies');
-    ok(str_contains($html, 'Only applies if: “Age” is at least 18. Required if it applies to you.'), 'the question says when it applies');
-    // only the group with a rule carries a note: a group without one gets no (empty) paragraph
-    same(1, substr_count($html, '<p class="form-text mb-3">'), 'exactly one group note: the groups without conditions have none');
-    ok(!str_contains($html, '<p class="form-text mb-3"></p>'), 'and no empty note paragraph');
     $tag = static fn (string $h, int $q): string => preg_match('/<(?:input|textarea)[^>]*name="q\[' . $q . '\]"[^>]*>/', $h, $m) === 1 ? $m[0] : '';
-    ok($tag($html, $detail) !== '' && !str_contains($tag($html, $detail), 'required'), 'a required question in a conditional group has no required attribute');
-    ok($tag($html, $adult) !== '' && !str_contains($tag($html, $adult), 'required'), 'nor a required question with a condition of its own');
-    ok(str_contains($tag($html, $always), ' required'), 'a required question without a condition keeps it');
-    ok(str_contains($tag($html, $choice), 'required'), 'the first radio button of a required choice keeps it');
-    ok(!str_contains($tag($html, $detail) . $tag($html, $adult), 'aria-required'), 'and not on the conditional ones');
-    ok(str_contains($html, 'Detail') && str_contains($html, 'Adult'), 'the conditional questions are on the page');
-    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
-    ok(str_contains($de, 'Diese Fragengruppe gilt nur, wenn:') && str_contains($de, 'Gilt nur, wenn:'), 'the German notes');
-
-    $send = static fn (array $q) => http_request('POST', $public, ['_form' => $token, '_end' => '1', 'q' => $q], $anon);
+    $has = static fn (string $h, int $q): bool => str_contains($h, 'name="q[' . $q . ']"');
+    $start = static fn (): string => http_request('GET', $public . '?start=1', [], $anon)['body'];
+    $step = static fn (string $html, string $nav, array $q = [], array $omit = [], array $replace = []): array => http_step($anon, $public, $html, $nav, $q, $omit, $replace);
     $stored = static function () use ($id): array {
         $rows = db()->query('SELECT id FROM responses WHERE survey_id = ' . $id . ' ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
         $last = $rows === [] ? null : (int) end($rows);
@@ -3276,106 +3284,285 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
         ksort($a);
         return $a;
     };
-    // does not apply: not required, and what was posted for it is ignored, not stored
-    $r = $send([$choice => 'no', $age => '10', $always => 'x', $detail => 'tampered', $adult => 'tampered']);
+    $sorted = static function (array $a): array { ksort($a); return $a; };
+    $pageId2 = $p2; // the page id; $p2 below holds page HTML
+    // the server reads config/secrets.php; this process does not, so take the key from there to read a state
+    $stateOf = static function (string $html) use ($survey): ?array {
+        $before = $GLOBALS['ss_config']['app_key'] ?? null;
+        $secrets = require SS_ROOT . '/config/secrets.php';
+        set_config('app_key', $secrets['app_key'] ?? null);
+        try {
+            return survey_state_decode($survey['slug'], 0, http_hidden($html, '_state'));
+        } finally {
+            set_config('app_key', $before);
+        }
+    };
+
+    $html = $start();
+    ok($has($html, $choice) && $has($html, $age) && !$has($html, $detail) && !$has($html, $always) && !$has($html, $adult), 'the first request shows the first group only');
+    ok($has(http_request('GET', $public, [], $anon)['body'], $choice), 'the plain address is the same page (no description, so no introduction)');
+    ok(str_contains($html, 'name="_state"') && str_contains($html, 'name="nav" value="next"') && !str_contains($html, 'value="back"'), 'a signed state and a Next button, no Back on the first page');
+    ok(str_contains($html, 'Page 1 of up to 3'), 'the length is not known yet: "of up to"');
+    ok(!str_contains($html, 'Only applies if') && !str_contains($html, 'This group only applies'), 'no "applies only if" note: a question that is shown applies');
+    ok(str_contains($tag($html, $choice), 'required') && str_contains($tag($html, $age), 'required'), 'the browser\'s own required is back');
+    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
+    ok(str_contains($de, 'Seite 1 von bis zu 3') && str_contains($de, 'Weiter'), 'the German page');
+    ok(str_contains($de, 'nicht die Zur&uuml;ck-Taste Ihres Browsers') || str_contains($de, 'nicht die Zurück-Taste Ihres Browsers'), 'the German page carries the hint about the browser\'s Back button');
+    ok(str_contains($html, $en['survey.back_hint']) && str_contains($html, 'class="survey-step-hint'), 'every step carries the hint to use the in-page Back button, also the first page');
+
+    // does not apply: page 2 is skipped; fields forged for pages that are not asked are ignored; only the final submit counts for the throttle
+    $throttle = http_survey_throttle_rows();
+    $r = $step($html, 'next', [$choice => 'no', $age => '10', $detail => 'forged', $always => 'forged', $adult => 'forged']);
+    same(200, $r['status'], 'q1 = no: accepted');
+    $p3 = $r['body'];
+    ok($has($p3, $always) && !$has($p3, $detail) && !$has($p3, $adult), 'page 2 is skipped; page 3 asks the question that applies, not the one for adults (age 10)');
+    ok(!str_contains($p3, 'forged'), 'nothing forged is shown');
+    ok(str_contains($p3, 'Page 2 of 2') && str_contains($p3, 'value="back"') && str_contains($p3, 'Review your answers'), 'the length is known now; Back; the last page offers the review');
+    $r = $step($p3, 'next', [$always => 'x']);
+    $review = $r['body'];
+    ok(str_contains($review, '<h2 class="h4 survey-page-title" id="review-title">') && str_contains($review, '<dt>Choice</dt>') && str_contains($review, '<dd>No</dd>') && str_contains($review, '<dd>10</dd>') && str_contains($review, '<dd>x</dd>'), 'the review lists what was answered');
+    ok(!str_contains($review, '<dt>Detail</dt>') && !str_contains($review, '<dt>Adult</dt>'), 'and only what was asked');
+    same($throttle, http_survey_throttle_rows(), 'the steps before the submit did not count for the throttle');
+    $r = $step($review, 'submit');
     same([303, $public . '?thanks=1'], [$r['status'], http_location($r)], 'a respondent the conditions do not apply to is not blocked');
-    $a = [$choice => 'no', $age => '10', $always => 'x'];
-    ksort($a);
-    same($a, $stored(), 'only the questions that were asked are stored');
-    $r = $send([$choice => 'no', $age => '10', $always => 'x']);
-    same(303, $r['status'], 'the same without the hidden fields');
-    // applies: required again, with the usual inline answer
-    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => '', $adult => 'a']);
-    same(422, $r['status'], 'a group that applies has its required question enforced on the server');
-    ok(str_contains($r['body'], $en['survey.required_missing']), 'with the usual message');
-    ok(str_contains($r['body'], 'value="yes" checked') && str_contains($r['body'], 'value="30"'), 'and what was typed is shown again');
-    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => 'd', $adult => '']);
-    same(422, $r['status'], 'so is a required question whose own condition holds');
-    $r = $send([$choice => 'yes', $age => '17', $always => 'x', $detail => 'd', $adult => 'ignored']);
-    same(303, $r['status'], 'and one whose condition does not hold is not');
-    $a = [$choice => 'yes', $age => '17', $always => 'x', $detail => 'd'];
-    ksort($a);
-    same($a, $stored(), 'the group that applied is stored, the question that did not is not');
-    $r = $send([$choice => 'yes', $age => '30', $always => 'x', $detail => 'd', $adult => 'a']);
-    same(303, $r['status'], 'everything asked, everything answered');
+    same($sorted([$choice => 'no', $age => '10', $always => 'x']), $stored(), 'only the questions that were asked are stored; the forged ones are not');
+    same($throttle + 1, http_survey_throttle_rows(), 'the submit counted once');
+
+    // applies: required again, with the usual inline answer; the state does not move on a refusal; Back keeps what was typed
+    $r = $step($start(), 'next', [$choice => 'yes', $age => '17']);
+    $p2 = $r['body'];
+    ok($has($p2, $detail) && !$has($p2, $always), 'q1 = yes: page 2 is asked');
+    ok(str_contains($tag($p2, $detail), 'required') && !str_contains($tag($p2, $detail), 'aria-required'), 'its required question has the browser\'s required again');
+    $bad = $step($p2, 'next', [$detail => '  ']);
+    same(422, $bad['status'], 'a required question left blank is refused');
+    ok(str_contains($bad['body'], $en['survey.required_missing']) && $has($bad['body'], $detail), 'with the usual message, on the same page');
+    same($stateOf($p2)['answers'], $stateOf($bad['body'])['answers'], 'the state did not move');
+    $back = $step($p2, 'back', [$detail => 'typed']);
+    ok($has($back['body'], $choice) && str_contains($back['body'], 'value="yes" checked') && str_contains($back['body'], 'value="17"'), 'Back shows the first page with its answers');
+    $again = $step($back['body'], 'next', [$choice => 'yes', $age => '17']);
+    ok(str_contains($again['body'], '>typed</textarea>'), 'and the answer typed on the page that was left is still there');
+    $r = $step($again['body'], 'next', [$detail => 'd']);
+    ok($has($r['body'], $always) && !$has($r['body'], $adult), 'page 3: age 17, so no question for adults');
+    $review = $step($r['body'], 'next', [$always => 'x'])['body'];
+    $r = $step($review, 'submit');
+    same(303, $r['status'], 'sent');
+    same($sorted([$choice => 'yes', $age => '17', $always => 'x', $detail => 'd']), $stored(), 'the group that applied is stored, the question that did not is not');
+
+    // a question with a condition of its own: required when it applies; changing an earlier answer re-skips
+    $p2 = $step($start(), 'next', [$choice => 'yes', $age => '30'])['body'];
+    $p3 = $step($p2, 'next', [$detail => 'd'])['body'];
+    ok($has($p3, $adult) && str_contains($tag($p3, $adult), 'required'), 'age 30: the question for adults is asked, and required');
+    $bad = $step($p3, 'next', [$always => 'x', $adult => '']);
+    same(422, $bad['status'], 'required when it applies');
+    ok(str_contains($bad['body'], 'value="x"') || str_contains($bad['body'], '>x</textarea>'), 'and what was typed is shown again');
+    $review = $step($p3, 'next', [$always => 'x', $adult => 'a'])['body'];
+    ok(str_contains($review, '<dt>Adult</dt>') && str_contains($review, '<dt>Detail</dt>'), 'the review lists them');
+    ok(str_contains($review, $en['survey.back_hint']), 'and so does the review');
+    $edit = $step($review, 'goto:' . $p1);
+    ok($has($edit['body'], $choice) && str_contains($edit['body'], 'value="30"'), 'Change leads to that page, with its answers');
+    $afterChange = $step($edit['body'], 'next', [$choice => 'yes', $age => '10']);
+    ok($has($afterChange['body'], $detail), 'next from the changed page: page 2 again');
+    $p3 = $step($afterChange['body'], 'next', [$detail => 'd'])['body'];
+    ok($has($p3, $always) && !$has($p3, $adult), 'age is 10 now: the question for adults is gone');
+    $review = $step($p3, 'next', [$always => 'x'])['body'];
+    ok(!str_contains($review, '<dt>Adult</dt>'), 'and not in the review');
+    same(303, $step($review, 'submit')['status'], 'sent');
+    same($sorted([$choice => 'yes', $age => '10', $always => 'x', $detail => 'd']), $stored(), 'the answer for the question that no longer applies was dropped, not stored');
+
+    // everything asked, everything answered
+    $p2 = $step($start(), 'next', [$choice => 'yes', $age => '30'])['body'];
+    $p3 = $step($p2, 'next', [$detail => 'd'])['body'];
+    $review = $step($p3, 'next', [$always => 'x', $adult => 'a'])['body'];
+    same(303, $step($review, 'submit')['status'], 'everything asked, everything answered');
     same(5, count($stored()), 'all five answers stored');
     same(4, Responses::count($id), 'four responses in all');
 
+    // a state that cannot be trusted starts again; a refused answer never does
+    $html = $start();
+    $flip = static fn (string $field): string => (($field[0] === 'A') ? 'B' : 'A') . substr($field, 1);
+    foreach ([
+        'a changed byte' => ['_state' => $flip(http_hidden($html, '_state'))],
+        'no state' => ['_state' => ''],
+        'garbage' => ['_state' => 'not-a-state'],
+    ] as $name => $replace) {
+        $r = $step($html, 'next', [$choice => 'yes', $age => '30'], [], $replace);
+        same(200, $r['status'], $name . ': not an error page');
+        ok(str_contains($r['body'], $en['survey.state_restart']) && $has($r['body'], $choice) && !$has($r['body'], $detail), $name . ': the first page again, with the notice');
+    }
+    same(400, $step($html, 'next', [$choice => 'yes', $age => '30'], ['_form'])['status'], 'a missing form token is refused as before');
+    $r = $step($html, 'next', [$choice => 'yes', $age => '30'], ['_end']);
+    same(422, $r['status'], 'a post cut off (no _end) is refused');
+    ok(str_contains($r['body'], $en['survey.submit_incomplete']) && $has($r['body'], $choice), 'with its message, on the same page; nothing moved');
+    same(4, Responses::count($id), 'none of this stored anything');
     // answers exist: the conditions of what has answers are frozen, the others are not
-    ok($said($add('p:' . $p2, $age, 'new', 'gte', '1'), 'survey.rule_locked'), 'a group with answers takes no new condition');
+    ok($said($add('p:' . $pageId2, $age, 'new', 'gte', '1'), 'survey.rule_locked'), 'a group with answers takes no new condition');
     ok($said($add('q:' . $adult, $choice, 'new', 'answered', ''), 'survey.rule_locked'), 'nor a question with answers');
     $first = (int) SurveyRules::listForSurvey($id)[0]['id'];
     $r = http_survey_post($jar, $id, ['action' => 'save_rule', 'rule_id' => (string) $first, 'set' => '1', 'operator' => 'equals', 'value' => 'no', '_end' => '1']);
     ok($said($r, 'survey.rule_locked'), 'nor a change of an existing condition');
     $r = http_survey_post($jar, $id, ['action' => 'list_action', 'act' => 'delete_rule:' . $first]);
     ok($said($r, 'survey.rule_locked'), 'nor its removal');
-    ok(str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], html_entity_decode($en['survey.rule_locked'])) || str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], htmlspecialchars($en['survey.rule_locked'])), 'the editor says why');
+    ok(str_contains(http_request('GET', $path . '&rule=p:' . $pageId2, [], $jar)['body'], html_entity_decode($en['survey.rule_locked'])) || str_contains(http_request('GET', $path . '&rule=p:' . $pageId2, [], $jar)['body'], htmlspecialchars($en['survey.rule_locked'])), 'the editor says why');
 });
 
-test('HTTP: the note of a condition says what a blank and a not-asked source do (not_equals, not_includes, not_answered)', function (): void {
+test('HTTP: the editor says what a blank and a not-asked source do for not_equals, not_includes and not_answered, in both languages', function (): void {
     [$jar] = http_admin_session('sv-rules-wording@example.org');
     $survey = http_survey_create($jar, 'Rules wording', 'anonymous', false);
     $id = (int) $survey['id'];
     $p1 = SurveyPages::firstId($id);
     $p2 = SurveyPages::create($id, 2);
-    $p3 = SurveyPages::create($id, 3);
-    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($id): int {
-        $q = Questions::create($id, Questions::nextPosition($id, $page), true, $type, $page);
-        Questions::savePrompt($q, 'en', $prompt);
-        foreach ($keys as $i => $key) {
-            QuestionOptions::saveLabel((int) QuestionOptions::add($q, $key, $i + 1), 'en', ucfirst($key));
-        }
-        return $q;
-    };
-    $choice = $make('single_choice', $p1, 'Choice', ['yes', 'no']);
-    $tags = $make('multiselect', $p1, 'Tags', ['a', 'b']);
-    $one = $make('text', $p2, 'One');
-    $two = $make('text', $p2, 'Two');
-    $three = $make('text', $p3, 'Three');
-    SurveyRules::add($id, 'question', $one, 1, $choice, 'not_equals', 'no');
-    SurveyRules::add($id, 'question', $two, 1, $tags, 'not_includes', 'a');
-    SurveyRules::add($id, 'question', $three, 1, $choice, 'not_answered', null);
-    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'opened');
-    $anon = [];
-    $html = http_request('GET', '/en/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
-    $suffix = ' (also if it was left blank, but not if that question did not apply to you)';
-    ok(str_contains($html, 'Only applies if: “Choice” is not “No”' . $suffix . '.'), 'English: not_equals says a blank counts, a question that did not apply does not');
-    ok(str_contains($html, 'Only applies if: “Tags” does not include “A”' . $suffix . '.'), 'English: not_includes says the same');
-    ok(str_contains($html, '“Choice” was not answered (or did not apply to you)'), 'English: not_answered covers the not-asked case too');
-    ok(!str_contains($html, '(also if it was left blank)') && !str_contains($html, '” was left blank'), 'the old wording is gone');
-    $de = http_request('GET', '/de/survey/' . $survey['slug'] . '?start=1', [], $anon)['body'];
-    ok(str_contains($de, 'ist nicht „No“ (auch wenn nicht beantwortet, aber nicht, wenn diese Frage für Sie nicht galt)') || str_contains($de, 'nicht, wenn diese Frage für Sie nicht galt)'), 'German: not_equals');
-    ok(substr_count($de, 'aber nicht, wenn diese Frage für Sie nicht galt') === 2, 'German: not_equals and not_includes both carry it');
-    ok(str_contains($de, 'wurde nicht beantwortet (oder galt für Sie nicht)'), 'German: not_answered');
-    ok(!str_contains($de, '(auch wenn nicht beantwortet)'), 'the old German wording is gone');
-    // the editor's operator list says it too
-    $path = '/en/admin/survey-edit?id=' . $id;
-    $editor = http_request('GET', $path . '&rule=p:' . $p2 . '&source=' . $choice, [], $jar)['body'];
-    ok(str_contains($editor, 'is not (also if left blank, but not if the question was not asked)') && str_contains($editor, 'was not answered (or was not asked)'), 'the editor offers the same words');
+    $q = Questions::create($id, Questions::nextPosition($id, $p1), true, 'single_choice', $p1);
+    Questions::savePrompt($q, 'en', 'Choice');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($q, 'yes', 1), 'en', 'Yes');
+    $follow = Questions::create($id, Questions::nextPosition($id, $p2), false, 'text', $p2);
+    Questions::savePrompt($follow, 'en', 'Follow-up');
+    $query = '/admin/survey-edit?id=' . $id . '&rule=p:' . $p2 . '&source=' . $q;
+    $en = http_request('GET', '/en' . $query, [], $jar)['body'];
+    ok(str_contains($en, 'is not (also if left blank, but not if the question was not asked)') && str_contains($en, 'was not answered (or was not asked)'), 'English: the operator labels');
+    $de = http_request('GET', '/de' . $query, [], $jar)['body'];
+    ok(str_contains($de, 'ist nicht (auch wenn nicht beantwortet, aber nicht, wenn die Frage nicht gestellt wurde)') && str_contains($de, 'wurde nicht beantwortet (oder wurde nicht gestellt)'), 'German: the operator labels');
 });
 
-test('HTTP: the note of a conditional group is escaped: a question prompt with HTML characters is shown as text', function (): void {
-    [, $adminId] = http_admin_session('sv-note-escape@example.org');
-    $id = Surveys::create('en', 'Note escape', 'anonymous', true, $adminId);
+test('HTTP: the rules of a survey change while someone is answering: a restart with a notice, nothing partial is stored', function (): void {
+    [, $adminId] = http_admin_session('sv-midflow@example.org');
+    $id = Surveys::create('en', 'Midflow', 'anonymous', true, $adminId);
     $p1 = SurveyPages::firstId($id);
     $p2 = SurveyPages::create($id, 2);
-    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($id): int {
-        $q = Questions::create($id, Questions::nextPosition($id, $page), true, $type, $page);
-        Questions::savePrompt($q, 'en', $prompt);
-        foreach ($keys as $i => $key) {
-            QuestionOptions::saveLabel((int) QuestionOptions::add($q, $key, $i + 1), 'en', ucfirst($key));
-        }
-        return $q;
-    };
-    $source = $make('single_choice', $p1, 'Pick <b>one</b> & "go"', ['yes', 'no']);
-    $make('text', $p2, 'Follow-up');
+    $source = Questions::create($id, Questions::nextPosition($id, $p1), true, 'single_choice', $p1);
+    Questions::savePrompt($source, 'en', 'Go on?');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($source, 'yes', 1), 'en', 'Yes');
+    $second = Questions::create($id, Questions::nextPosition($id, $p2), false, 'text', $p2); // optional: a partial post would pass
+    Questions::savePrompt($second, 'en', 'More');
+    Surveys::setStatus($id, 'open');
+    $public = '/en/survey/' . Surveys::find($id)['slug'];
+    $en = require SS_ROOT . '/lang/en.php';
+
+    // gains a rule while someone holds the single-page form: that post has no state
+    $single = [];
+    $form = http_request('GET', $public, [], $single)['body'];
+    ok(!str_contains($form, 'name="_state"'), 'no rules: the single-page form, no state');
+    ok(!str_contains($form, 'survey-step-hint'), 'the single-page form has no such hint (there is no flow to lose)');
+    $ruleId = SurveyRules::add($id, 'page', $p2, 1, $source, 'equals', 'yes');
+    $r = http_request('POST', $public, ['_form' => http_form_token($form), '_end' => '1', 'q' => [$source => 'yes', $second => 'text']], $single);
+    same(200, $r['status'], 'a rule appeared: not an error page');
+    ok(str_contains($r['body'], $en['survey.state_restart']) && str_contains($r['body'], 'name="_state"'), 'a restart with the notice, on the paged first page');
+    same(0, Responses::count($id), 'nothing was stored');
+
+    // loses its last rule while someone holds a state
+    $anon = [];
+    $page = http_request('GET', $public . '?start=1', [], $anon)['body'];
+    ok(str_contains($page, 'name="_state"'), 'rules: paged');
+    SurveyRules::delete($id, $ruleId);
+    $r = http_step($anon, $public, $page, 'next', [$source => 'yes']);
+    same(200, $r['status'], 'the rules are gone: not an error page');
+    ok(str_contains($r['body'], $en['survey.state_restart']) && str_contains($r['body'], 'name="q[' . $second . ']"') && !str_contains($r['body'], 'name="_state"'), 'a restart with the notice, on the whole single page');
+    same(0, Responses::count($id), 'the answers of one page were not stored as a whole submission');
+});
+
+test('HTTP: a paged survey escapes what it shows: prompts and answers, on the page and in the review', function (): void {
+    [, $adminId] = http_admin_session('sv-escape@example.org');
+    $id = Surveys::create('en', 'Escape', 'anonymous', true, $adminId);
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $source = Questions::create($id, Questions::nextPosition($id, $p1), true, 'single_choice', $p1);
+    Questions::savePrompt($source, 'en', 'Pick <b>one</b> & "go"');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($source, 'yes', 1), 'en', 'Yes <i>indeed</i>');
+    $text = Questions::create($id, Questions::nextPosition($id, $p2), true, 'text', $p2);
+    Questions::savePrompt($text, 'en', 'Why <u>so</u>?');
     SurveyRules::add($id, 'page', $p2, 1, $source, 'equals', 'yes');
     Surveys::setStatus($id, 'open');
+    $slug = Surveys::find($id)['slug'];
+    $public = '/en/survey/' . $slug;
     $anon = [];
-    $html = http_request('GET', '/en/survey/' . Surveys::find($id)['slug'] . '?start=1', [], $anon)['body'];
-    ok(str_contains($html, 'This group only applies if: “Pick &lt;b&gt;one&lt;/b&gt; &amp; &quot;go&quot;” is “Yes”.'), 'the group note shows the prompt as text, escaped once');
-    ok(!str_contains($html, '<b>one</b>'), 'the markup in the prompt is not live anywhere on the page');
-    same(1, substr_count($html, '<p class="form-text mb-3">'), 'one note, for the one conditional group');
+    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
+    ok(str_contains($html, 'Pick &lt;b&gt;one&lt;/b&gt; &amp; &quot;go&quot;') && !str_contains($html, '<b>one</b>'), 'the prompt is escaped on the page');
+    ok(str_contains($html, 'Yes &lt;i&gt;indeed&lt;/i&gt;') && !str_contains($html, '<i>indeed</i>'), 'and the option label');
+    $p2html = http_step($anon, $public, $html, 'next', [$source => 'yes'])['body'];
+    ok(str_contains($p2html, 'Why &lt;u&gt;so&lt;/u&gt;?') && !str_contains($p2html, '<u>so</u>'), 'the next page too');
+    $review = http_step($anon, $public, $p2html, 'next', [$text => "<script>alert(1)</script>\nsecond line"])['body'];
+    ok(str_contains($review, '&lt;script&gt;alert(1)&lt;/script&gt;<br') && !str_contains($review, '<script>alert'), 'an answer is escaped in the review (line breaks kept)');
+    ok(str_contains($review, '<dt>Pick &lt;b&gt;one&lt;/b&gt; &amp; &quot;go&quot;</dt>') && str_contains($review, '<dd>Yes &lt;i&gt;indeed&lt;/i&gt;</dd>'), 'the prompt and the chosen label too');
+    $back = http_step($anon, $public, $p2html, 'back', [$text => '"><script>x</script>'])['body'];
+    $again = http_step($anon, $public, $back, 'next', [$source => 'yes'])['body'];
+    ok(str_contains($again, '&quot;&gt;&lt;script&gt;x&lt;/script&gt;</textarea>') && !str_contains($again, '"><script>x'), 'what was typed comes back escaped in the field');
+});
+
+test('HTTP: the state has a size cap: a page that would make it too large is refused, nothing is cut off', function (): void {
+    [, $adminId] = http_admin_session('sv-cap@example.org');
+    $id = Surveys::create('en', 'Cap', 'anonymous', true, $adminId);
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $source = Questions::create($id, Questions::nextPosition($id, $p1), true, 'single_choice', $p1);
+    Questions::savePrompt($source, 'en', 'Go on?');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($source, 'yes', 1), 'en', 'Yes');
+    $texts = [];
+    for ($i = 1; $i <= 14; $i++) {
+        $t = Questions::create($id, Questions::nextPosition($id, $p1), false, 'text', $p1);
+        Questions::savePrompt($t, 'en', 'Long ' . $i);
+        $texts[] = $t;
+    }
+    $last = Questions::create($id, Questions::nextPosition($id, $p2), false, 'text', $p2);
+    Questions::savePrompt($last, 'en', 'Last');
+    SurveyRules::add($id, 'page', $p2, 1, $source, 'equals', 'yes');
+    Surveys::setStatus($id, 'open');
+    $public = '/en/survey/' . Surveys::find($id)['slug'];
+    $en = require SS_ROOT . '/lang/en.php';
+    $anon = [];
+    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
+    $long = str_repeat('a', SS_ANSWER_MAX);
+    $answers = [$source => 'yes'];
+    foreach (array_slice($texts, 0, 4) as $t) {
+        $answers[$t] = $long; // 4 x 5000: well under the cap
+    }
+    $r = http_step($anon, $public, $html, 'next', $answers);
+    same(200, $r['status'], 'a few long answers go through');
+    ok(str_contains($r['body'], 'name="q[' . $last . ']"'), 'to the next page');
+    foreach ($texts as $t) {
+        $answers[$t] = $long; // 14 x 5000 = 70000 bytes: over the 64 KB cap
+    }
+    $r = http_step($anon, $public, $html, 'next', $answers);
+    same(422, $r['status'], 'too many long answers: refused');
+    ok(str_contains($r['body'], $en['survey.state_too_large']), 'with the message');
+    ok(str_contains($r['body'], 'name="q[' . $texts[0] . ']"') && !str_contains($r['body'], 'name="q[' . $last . ']"'), 'the respondent stays on the page');
+    ok(str_contains($r['body'], str_repeat('a', SS_ANSWER_MAX)), 'and what was typed is still in the fields');
+    same(0, Responses::count($id), 'nothing was stored');
+});
+
+test('HTTP: a paged survey that identifies its respondents: CSRF as before, the state belongs to the user, one answer per person', function (): void {
+    [$jarA, $adminId] = http_admin_session('sv-ident-a@example.org');
+    [$jarB] = http_admin_session('sv-ident-b@example.org');
+    $id = Surveys::create('en', 'Ident rules', 'identified', false, $adminId);
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $source = Questions::create($id, Questions::nextPosition($id, $p1), true, 'single_choice', $p1);
+    Questions::savePrompt($source, 'en', 'Yes or no?');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($source, 'yes', 1), 'en', 'Yes');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($source, 'no', 2), 'en', 'No');
+    $more = Questions::create($id, Questions::nextPosition($id, $p2), true, 'text', $p2);
+    Questions::savePrompt($more, 'en', 'More');
+    SurveyRules::add($id, 'page', $p2, 1, $source, 'equals', 'yes');
+    Surveys::setStatus($id, 'open');
+    $public = '/en/survey/' . Surveys::find($id)['slug'];
+    $en = require SS_ROOT . '/lang/en.php';
+    $pageA = http_request('GET', $public . '?start=1', [], $jarA)['body'];
+    ok(str_contains($pageA, 'name="_csrf"') && !str_contains($pageA, 'name="_form"') && str_contains($pageA, 'name="_state"'), 'the session token, and the signed state');
+    $pageB = http_request('GET', $public . '?start=1', [], $jarB)['body'];
+    // the state of one user does not work for another
+    $r = http_request('POST', $public, ['_csrf' => http_csrf($pageB), '_state' => http_hidden($pageA, '_state'), '_end' => '1', 'nav' => 'next', 'q' => [$source => 'yes']], $jarB);
+    ok(str_contains($r['body'], $en['survey.state_restart']), 'a state made for another user starts again');
+    // without the CSRF token: refused as before
+    same(400, http_request('POST', $public, ['_state' => http_hidden($pageA, '_state'), '_end' => '1', 'nav' => 'next', 'q' => [$source => 'yes']], $jarA)['status'], 'no CSRF token: refused');
+    // a whole run
+    $p2html = http_step($jarA, $public, $pageA, 'next', [$source => 'yes'])['body'];
+    ok(str_contains($p2html, 'name="q[' . $more . ']"'), 'page 2 for a yes');
+    $review = http_step($jarA, $public, $p2html, 'next', [$more => 'because'])['body'];
+    $r = http_step($jarA, $public, $review, 'submit');
+    same([303, $public . '?thanks=1'], [$r['status'], http_location($r)], 'sent');
+    same([$source => 'yes', $more => 'because'], (function () use ($id): array { $a = Responses::find((int) db()->query('SELECT MAX(id) FROM responses WHERE survey_id = ' . $id)->fetchColumn())['answers']; ksort($a); return $a; })(), 'stored');
+    ok(str_contains(http_request('GET', $public . '?start=1', [], $jarA)['body'], 'Already answered'), 'the second visit gets the neutral message');
+    $r = http_step($jarA, $public, $review, 'submit');
+    ok(str_contains($r['body'], 'Already answered'), 'and a second submit of the same state too');
+    same(1, Responses::count($id), 'one response');
 });
 
 test('HTTP: the public survey page: one reading column, a section per page, and "Page N of M" with page links only from two pages on', function (): void {
