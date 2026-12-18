@@ -3298,6 +3298,48 @@ test('HTTP: conditions between question groups: the editor, the notes, the requi
     ok(str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], html_entity_decode($en['survey.rule_locked'])) || str_contains(http_request('GET', $path . '&rule=p:' . $p2, [], $jar)['body'], htmlspecialchars($en['survey.rule_locked'])), 'the editor says why');
 });
 
+test('HTTP: the note of a condition says what a blank and a not-asked source do (not_equals, not_includes, not_answered)', function (): void {
+    [$jar] = http_admin_session('sv-rules-wording@example.org');
+    $survey = http_survey_create($jar, 'Rules wording', 'anonymous', false);
+    $id = (int) $survey['id'];
+    $p1 = SurveyPages::firstId($id);
+    $p2 = SurveyPages::create($id, 2);
+    $p3 = SurveyPages::create($id, 3);
+    $make = static function (string $type, int $page, string $prompt, array $keys = []) use ($id): int {
+        $q = Questions::create($id, Questions::nextPosition($id, $page), true, $type, $page);
+        Questions::savePrompt($q, 'en', $prompt);
+        foreach ($keys as $i => $key) {
+            QuestionOptions::saveLabel((int) QuestionOptions::add($q, $key, $i + 1), 'en', ucfirst($key));
+        }
+        return $q;
+    };
+    $choice = $make('single_choice', $p1, 'Choice', ['yes', 'no']);
+    $tags = $make('multiselect', $p1, 'Tags', ['a', 'b']);
+    $one = $make('text', $p2, 'One');
+    $two = $make('text', $p2, 'Two');
+    $three = $make('text', $p3, 'Three');
+    SurveyRules::add($id, 'question', $one, 1, $choice, 'not_equals', 'no');
+    SurveyRules::add($id, 'question', $two, 1, $tags, 'not_includes', 'a');
+    SurveyRules::add($id, 'question', $three, 1, $choice, 'not_answered', null);
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_settings', 'status' => 'open', 'answer_mode' => 'anonymous'])), 'opened');
+    $anon = [];
+    $html = http_request('GET', '/en/survey/' . $survey['slug'], [], $anon)['body'];
+    $suffix = ' (also if it was left blank, but not if that question did not apply to you)';
+    ok(str_contains($html, 'Only applies if: “Choice” is not “No”' . $suffix . '.'), 'English: not_equals says a blank counts, a question that did not apply does not');
+    ok(str_contains($html, 'Only applies if: “Tags” does not include “A”' . $suffix . '.'), 'English: not_includes says the same');
+    ok(str_contains($html, '“Choice” was not answered (or did not apply to you)'), 'English: not_answered covers the not-asked case too');
+    ok(!str_contains($html, '(also if it was left blank)') && !str_contains($html, '” was left blank'), 'the old wording is gone');
+    $de = http_request('GET', '/de/survey/' . $survey['slug'], [], $anon)['body'];
+    ok(str_contains($de, 'ist nicht „No“ (auch wenn nicht beantwortet, aber nicht, wenn diese Frage für Sie nicht galt)') || str_contains($de, 'nicht, wenn diese Frage für Sie nicht galt)'), 'German: not_equals');
+    ok(substr_count($de, 'aber nicht, wenn diese Frage für Sie nicht galt') === 2, 'German: not_equals and not_includes both carry it');
+    ok(str_contains($de, 'wurde nicht beantwortet (oder galt für Sie nicht)'), 'German: not_answered');
+    ok(!str_contains($de, '(auch wenn nicht beantwortet)'), 'the old German wording is gone');
+    // the editor's operator list says it too
+    $path = '/en/admin/survey-edit?id=' . $id;
+    $editor = http_request('GET', $path . '&rule=p:' . $p2 . '&source=' . $choice, [], $jar)['body'];
+    ok(str_contains($editor, 'is not (also if left blank, but not if the question was not asked)') && str_contains($editor, 'was not answered (or was not asked)'), 'the editor offers the same words');
+});
+
 if (is_resource($GLOBALS['ss_http']['process'])) {
     proc_terminate($GLOBALS['ss_http']['process']);
     $GLOBALS['ss_http']['process'] = null;

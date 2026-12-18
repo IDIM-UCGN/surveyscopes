@@ -41,16 +41,24 @@ function survey_rule_is_integer(string $text): bool
 /**
  * Does one condition hold for the answer given to its source question?
  *
- * $answer is what survey_validate_answers() stores: null (not answered, or the question was not asked), a
- * string (text, email, integer, the key of a single_choice) or a list of keys (multiselect).
+ * $answer is what survey_validate_answers() stores: null (not answered), a string (text, email, integer,
+ * the key of a single_choice) or a list of keys (multiselect). $asked says whether the source question was
+ * asked at all (a question on a group that did not apply, or with a rule that did not hold, is not asked).
  *
- * An unanswered source: answered is false, not_answered is true; not_equals and not_includes are the exact
- * negation of equals and includes, so they are true; gt, gte, lt and lte are false (there is nothing to
- * compare). Numbers are compared as numbers, never as text ("10" is more than "9"); a value that is not a
- * number makes the comparison false, it never throws.
+ * A source that was not asked has no answer to look at, not even a blank one: only not_answered holds (it
+ * is true: nothing was answered); every other operator is false, including not_equals and not_includes, so
+ * a condition never shows something on account of a question the respondent never saw.
+ *
+ * A source that was asked and left blank: answered is false, not_answered is true; not_equals and
+ * not_includes are the exact negation of equals and includes, so they are true; gt, gte, lt and lte are
+ * false (there is nothing to compare). Numbers are compared as numbers, never as text ("10" is more than
+ * "9"); a value that is not a number makes the comparison false, it never throws.
  */
-function survey_rule_holds(string $operator, ?string $value, string $sourceType, string|array|null $answer): bool
+function survey_rule_holds(string $operator, ?string $value, string $sourceType, string|array|null $answer, bool $asked): bool
 {
+    if (!$asked) {
+        return $operator === 'not_answered';
+    }
     if ($operator === 'answered') {
         return $answer !== null;
     }
@@ -91,15 +99,16 @@ function survey_rule_holds(string $operator, ?string $value, string $sourceType,
  *
  * @param list<array> $rules
  * @param array<int, string|list<string>> $answers the effective answers so far: question id => stored answer
+ * @param array<int, bool> $asked question id => whether it was asked; a question missing from it counts as not asked
  */
-function survey_rules_allow(array $rules, array $answers): bool
+function survey_rules_allow(array $rules, array $answers, array $asked): bool
 {
     if ($rules === []) {
         return true;
     }
     $groups = [];
     foreach ($rules as $rule) {
-        $holds = survey_rule_holds((string) $rule['operator'], $rule['value'] === null ? null : (string) $rule['value'], (string) $rule['source_type'], $answers[(int) $rule['source_question_id']] ?? null);
+        $holds = survey_rule_holds((string) $rule['operator'], $rule['value'] === null ? null : (string) $rule['value'], (string) $rule['source_type'], $answers[(int) $rule['source_question_id']] ?? null, $asked[(int) $rule['source_question_id']] ?? false);
         $groups[(int) $rule['group_no']] = ($groups[(int) $rule['group_no']] ?? true) && $holds;
     }
     return in_array(true, $groups, true);
@@ -108,9 +117,9 @@ function survey_rules_allow(array $rules, array $answers): bool
 /**
  * Validate a submission page by page, asking only what applies. For each page in order: if the page's rules
  * do not allow it, none of its questions is asked; otherwise each question whose own rules allow it is
- * validated by survey_validate_answers(). The rules of a page look only at the answers that were really asked
- * before, so a chain (C depends on B, and B is hidden by A) works without special cases and a question that
- * was not asked counts as not answered. What was submitted for a question that is not asked is dropped: it is
+ * validated by survey_validate_answers(). The rules look only at the answers that were really asked before,
+ * and know which questions were asked: in a chain (C depends on B, and B is hidden by A) a condition on B
+ * is false, except not_answered, because B was never asked (see survey_rule_holds()). What was submitted for a question that is not asked is dropped: it is
  * not validated, not required and not returned in 'answers'.
  *
  * @param list<array{id: int, questions: list<array>}> $pages the pages in order, each with its questions (options included)
@@ -135,11 +144,11 @@ function survey_validate_with_rules(array $pages, array $rules, array $given): a
     $asked = [];
     $everything = [];
     foreach ($pages as $page) {
-        $pageShown = survey_rules_allow($byPage[(int) $page['id']] ?? [], $answers);
+        $pageShown = survey_rules_allow($byPage[(int) $page['id']] ?? [], $answers, $asked);
         $toAsk = [];
         foreach ($page['questions'] as $q) {
             $everything[] = $q;
-            $shown = $pageShown && survey_rules_allow($byQuestion[(int) $q['id']] ?? [], $answers);
+            $shown = $pageShown && survey_rules_allow($byQuestion[(int) $q['id']] ?? [], $answers, $asked);
             $asked[(int) $q['id']] = $shown;
             if ($shown) {
                 $toAsk[] = $q;
