@@ -192,9 +192,10 @@ The public survey page is one `.survey-shell` column with a `section.survey-page
 `partials/survey-progress.php` shows "Page N of M" and a link per page from two pages on. It is
 driven by `$steps` and `$current` (null while all pages are on one screen), so a page-by-page flow
 only has to pass the current page.
-A survey does not open on its questions: its own address shows an introduction (title, the description if
-there is one, a Participate button) and `?start=1` leads to the questions, which carry no visible title or
-description. The introduction is not a step of the survey: it is outside `$steps`, `$current` is never set
+A survey with a description opens on an introduction: its own address shows the title, the description
+and a Participate button, and `?start=1` leads to the questions. A survey without a description opens
+directly on its questions (`?start=1` shows the same). The questions always show the survey's title, not
+its description. The introduction is not a step of the survey: it is outside `$steps`, `$current` is never set
 for it, and "Page N of M" counts only question pages. A page-by-page flow keeps `?start=1` as a permanent
 alias for the first page, so links to it stay valid. The list of public surveys expands each survey in place (`<details>`, no JavaScript) with its
 description, if any, and a Participate button that goes straight to `?start=1`; the list page is in the same

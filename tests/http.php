@@ -3399,10 +3399,12 @@ test('HTTP: the public survey page: one reading column, a section per page, and 
     $anon = [];
 
     [$id, $path, $questions] = $build(['', 'Second page', ''], [1]);
-    // without a description the survey opens on its questions; the title is not shown above them
-    $html = http_request('GET', $path . '?start=1', [], $anon)['body'];
+    // without a description the survey opens on its questions, at its plain address, with its title above them
+    $html = http_request('GET', $path, [], $anon)['body'];
     $body = (string) substr($html, (int) strpos($html, '<main'));
-    ok(!str_contains($body, 'display-6') && !str_contains($body, 'class="lead') && str_contains($body, '<h1 class="visually-hidden">Pages survey</h1>'), 'the title is not shown as a heading, but the page keeps its h1 for screen readers');
+    ok(str_contains($body, '<h1 class="display-6 fw-bold mb-3">Pages survey</h1>') && !str_contains($body, 'class="lead') && str_contains($body, '<form'), 'the plain address shows the questions, with the title as a visible heading');
+    $startOne = http_request('GET', $path . '?start=1', [], $anon)['body'];
+    ok(str_contains($startOne, '<form') && str_contains($startOne, '<h1 class="display-6 fw-bold mb-3">Pages survey</h1>') && !str_contains($startOne, 'Participate'), '?start=1 shows the same questions');
     ok(str_contains($html, '<title>Pages survey'), 'and the title is still the title of the browser tab');
     same(1, substr_count($body, '<h1'), 'one h1');
     ok(!str_contains($body, 'Participate'), 'no introduction, so no Participate button');
@@ -3459,11 +3461,11 @@ test('HTTP: the public survey page: one reading column, a section per page, and 
     ok(strpos($introMain, '>Participate</a>') < strpos($introMain, 'This survey is anonymous') && strpos($introMain, 'in two lines') < strpos($introMain, '>Participate</a>'), 'the button comes right after the description, before the notes');
     ok(!str_contains($introMain, '<form') && !str_contains($introMain, 'survey-page') && !str_contains($introMain, 'survey-steps'), 'but no questions and no page list');
     ok(str_contains($introMain, 'This survey is anonymous'), 'the anonymity notice is there before anyone starts');
-    // Participate leads to the questions, which no longer carry the title or the description
+    // Participate leads to the questions, which keep the title but not the description
     $started = http_request('GET', $path . '?start=1', [], $anon);
     $startedMain = (string) substr($started['body'], (int) strpos($started['body'], '<main'));
-    ok(str_contains($startedMain, '<form') && str_contains($startedMain, 'survey-steps') && str_contains($startedMain, '<h1 class="visually-hidden">Pages survey</h1>'), 'the questions');
-    ok(!str_contains($startedMain, 'A description that is shown') && !str_contains($startedMain, 'Participate') && !str_contains($startedMain, 'display-6'), 'without the description, the button or a visible title');
+    ok(str_contains($startedMain, '<form') && str_contains($startedMain, 'survey-steps') && str_contains($startedMain, '<h1 class="display-6 fw-bold mb-3">Pages survey</h1>'), 'the questions, with the visible title');
+    ok(!str_contains($startedMain, 'A description that is shown') && !str_contains($startedMain, 'Participate'), 'without the description or the button');
     same(1, substr_count($started['body'], 'name="description" content="A description that is shown on the introduction'), 'the description still goes to search engines');
     // a refused submission goes back to the questions, not to the introduction
     $token = http_form_token($started['body']);
@@ -3525,16 +3527,21 @@ test('HTTP: from the introduction (and from the list of surveys) through the Par
 
     foreach ([['With description', 'Why this survey exists'], ['Without description', null]] as $i => [$title, $description]) {
         [$id, $path, $q] = $make('Flow ' . $title, $description, 'Flow question ' . $i);
-        // the plain address is the introduction: no questions yet
         $intro = http_request('GET', $path, [], $anon);
         same(200, $intro['status'], $title . ': the plain address answers');
-        ok(str_contains($intro['body'], 'Flow ' . $title) && !str_contains($intro['body'], '<textarea') && !str_contains($intro['body'], 'Flow question ' . $i), $title . ': it is the introduction, without the questions');
-        same($description === null ? false : true, str_contains($intro['body'], 'Why this survey exists'), $title . ': the description is shown if there is one');
-        // the link it offers leads to the questions
-        $href = $participate($intro['body']);
-        ok($href !== null, $title . ': the introduction offers a Participate link');
-        $form = http_request('GET', (string) $href, [], $anon);
-        same(200, $form['status'], $title . ': the link works');
+        if ($description !== null) {
+            // with a description the plain address is the introduction: no questions yet
+            ok(str_contains($intro['body'], 'Flow ' . $title) && str_contains($intro['body'], 'Why this survey exists') && !str_contains($intro['body'], '<textarea') && !str_contains($intro['body'], 'Flow question ' . $i), $title . ': it is the introduction, with the description and without the questions');
+            // the link it offers leads to the questions
+            $href = $participate($intro['body']);
+            ok($href !== null, $title . ': the introduction offers a Participate link');
+            $form = http_request('GET', (string) $href, [], $anon);
+            same(200, $form['status'], $title . ': the link works');
+        } else {
+            // without a description there is no introduction: the plain address is the questions
+            $form = $intro;
+            ok($participate($intro['body']) === null, $title . ': no introduction, no Participate link');
+        }
         ok(str_contains($form['body'], 'Flow question ' . $i) && str_contains($form['body'], '<textarea') && !str_contains($form['body'], 'Participate'), $title . ': it lands on the questions');
         // and the questions can be answered: back to the plain address, then the thank-you page it points to
         ok(preg_match('/<form method="post" action="([^"]+)"/', $form['body'], $fm) === 1 && html_entity_decode($fm[1]) === $path, $title . ': the form posts to the plain address');

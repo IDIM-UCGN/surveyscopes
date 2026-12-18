@@ -48,10 +48,8 @@ $current = null;
 <?php endif; ?>
         <p class="mb-4"><a class="btn btn-primary btn-lg" href="<?= e($startUrl) ?>"><?= t('survey.participate') ?></a></p>
 <?php else: ?>
-        <?php /* The questions do not repeat the survey's title and description (they are on the introduction before).
-                  The page keeps its heading for screen readers and the document outline; the title is also the
-                  browser tab title. */ ?>
-        <h1 class="visually-hidden"><?= e($text['title']) ?></h1>
+        <?php /* The questions keep the survey's title; the description is only on the introduction before them. */ ?>
+        <h1 class="display-6 fw-bold mb-3"><?= e($text['title']) ?></h1>
 <?php endif; ?>
 <?php if ($fallbackLocale !== null): ?>
         <p class="text-body-secondary small"><?= t('survey.fallback_notice', ['{language}' => locale_name($fallbackLocale)]) ?></p>

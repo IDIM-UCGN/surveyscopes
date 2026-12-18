@@ -176,11 +176,11 @@ if (isset($_GET['thanks'])) {
     render('survey', array_replace($page, ['pageTitle' => tr('survey.thanks_title'), 'state' => 'thanks', 'noIndex' => true, 'noFollow' => true]));
     exit;
 }
-// Every survey with questions opens on an introduction: title, the description if there is one, and a Participate
-// button that leads to the questions (?start=1). The introduction is not a step of the survey (it is not one of
-// the pages counted in "Page N of M"); ?start=1 is the first page. A refused submission above goes straight back
-// to the questions.
-if ($questions !== [] && !isset($_GET['start'])) {
+// A survey with a description opens on an introduction: title, description and a Participate button that leads
+// to the questions (?start=1). Without a description there is nothing to introduce, so the plain address shows the
+// questions (maintainer decision, 18.12.2026: keep it simple). The introduction is not a step of the survey (it is
+// not one of the pages counted in "Page N of M"). A refused submission above goes straight back to the questions.
+if ($questions !== [] && $text['description'] !== '' && !isset($_GET['start'])) {
     render('survey', array_replace($page, ['state' => 'intro', 'startUrl' => $self . '?start=1']));
     exit;
 }
