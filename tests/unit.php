@@ -1487,3 +1487,179 @@ test('survey_flow_advance: a question of the page that is not posted is cleared;
     same([1 => 'old'], $r['answers'], 'the state keeps the old answer');
     same('new', $r['values'][1] ?? null, 'while the form shows what was typed');
 });
+
+// ---- question type "line", and the V-reg import (src/vreg_import.php) -------------------------------------------
+
+require_once dirname(__DIR__) . '/src/vreg_import.php';
+
+test('survey_validate_answers: line keeps what was typed (leading zeros), one line, at most SS_LINE_ANSWER_MAX', function (): void {
+    $q = [unit_question(1, 'line'), unit_question(2, 'line', true)];
+    $r = survey_validate_answers($q, ['1' => ' 01067 ', '2' => "Anna \t  Maria\nNext"]);
+    same([1 => '01067', 2 => 'Anna Maria Next'], $r['answers'], 'a postcode keeps its zero; white space collapses to single spaces');
+    same([], $r['errors'], 'no errors');
+    $r = survey_validate_answers($q, ['1' => '  ', '2' => '']);
+    same([], $r['answers'], 'blank is not an answer');
+    same([2 => 'survey.required_missing'], $r['errors'], 'only the required one is an error');
+    same([1 => str_repeat('ä', SS_LINE_ANSWER_MAX)], survey_validate_answers([unit_question(1, 'line')], ['1' => str_repeat('ä', SS_LINE_ANSWER_MAX)])['answers'], 'the longest line');
+    same([1 => 'survey.invalid_answer'], survey_validate_answers([unit_question(1, 'line')], ['1' => str_repeat('a', SS_LINE_ANSWER_MAX + 1)])['errors'], 'one over');
+    same([1 => 'survey.invalid_answer'], survey_validate_answers([unit_question(1, 'line')], ['1' => "bad \xff"])['errors'], 'not UTF-8');
+    same([1 => 'survey.required_missing'], survey_validate_answers([unit_question(1, 'line', true)], ['1' => ['a']])['errors'], 'an array counts as not answered');
+    same(['answered', 'not_answered'], SS_RULE_OPERATORS['line'], 'rules may only ask whether it was answered');
+    same(true, in_array('line', Questions::TYPES, true), 'a question type');
+});
+
+/** A small codebook in the export's format that has every shape the import has to handle (tab separated). */
+function vreg_fixture(): string
+{
+    $t = "\t";
+    $lines = [
+        'Test Registry', 'Project ID' . $t . '1', 'Survey URL' . $t . 'https://example.org', 'Date' . $t . '2026-01-01', '',
+        '1 Page: Container (PGID 100)', '',
+        '1.1 Page: Country (PGID 101)', '',
+        'Country (q_1 - Type 131)', 'v_1' . $t . 'v_423' . $t . 'int' . $t . 'Country',
+        $t . $t . '99' . $t . '', $t . $t . '0' . $t . '------------------',
+    ];
+    for ($i = 1; $i <= 13; $i++) {
+        $lines[] = $t . $t . $i . $t . 'Country ' . $i;
+    }
+    array_push($lines, '', '',
+        'Language (q_2 - Type 131)', 'v_2' . $t . 'x' . $t . 'int' . $t . 'Language', $t . $t . '1' . $t . 'English', '', '',
+        '2 Page: Adults (PGID 102)', '',
+        'Birth year (q_3 - Type 131)', 'v_14' . $t . 'v_14' . $t . 'int' . $t . 'Birth year',
+        $t . $t . '2008' . $t . '2008', $t . $t . '2009' . $t . '2009', $t . $t . '2010' . $t . '2010', '', '',
+        '(q_4 - Type 141)', 'v_20' . $t . 'v_20' . $t . 'varchar (with type check: Integer)' . $t . 'Postcode of your place of residence',
+        '(q_5 - Type 141)', 'v_21' . $t . 'v_21' . $t . 'varchar (with type check: Integer)' . $t . 'Postcode of your place of residence',
+        'Your e-mail (q_6 - Type 141)', 'v_22' . $t . 'v_22' . $t . 'varchar (with type check: E-mail address)' . $t . 'E-mail',
+        'Anything else? (q_7 - Type 142)', 'v_23' . $t . 'v_23' . $t . 'blob' . $t . 'Comment', '', '',
+        'Pre-existing illnesses (q_8 - Type 121)',
+        'v_30' . $t . 'v_30' . $t . 'int' . $t . 'Diabetes', $t . $t . '1' . $t . 'Yes',
+        'v_31' . $t . 'v_31' . $t . 'int' . $t . 'Asthma', $t . $t . '1' . $t . 'Yes',
+        'v_32' . $t . 'v_32' . $t . 'varchar' . $t . 'Other, please specify', '', '',
+        '(q_499972 - Type 121)',
+        'v_40' . $t . 'v_40' . $t . 'int' . $t . 'Contact by e-mail', $t . $t . '1' . $t . 'Yes',
+        'v_41' . $t . 'v_41' . $t . 'int' . $t . 'Contact by phone', $t . $t . '1' . $t . 'Yes', '', '',
+        'Scale (q_9 - Type 361)', 'v_50' . $t . 'v_50' . $t . 'int' . $t . 'Fever 95104', $t . $t . '1' . $t . 'Never', $t . $t . '2' . $t . 'Often',
+        'v_51' . $t . 'v_51' . $t . 'int' . $t . 'Cough 95105', $t . $t . '1' . $t . 'Never', $t . $t . '2' . $t . 'Often', '', '',
+        '3 Page: Legal (PGID 103)', '',
+        'Agreement (q_500109 - Type 121)',
+        'v_60' . $t . 'v_60' . $t . 'int' . $t . 'I have read the information', $t . $t . '1' . $t . 'Yes',
+        'v_61' . $t . 'v_61' . $t . 'int' . $t . 'I agree to the processing', $t . $t . '1' . $t . 'Yes', '',
+        'Declaration (q_10 - Type 111)', 'v_66' . $t . 'v_66' . $t . 'int' . $t . 'I am the custodian', $t . $t . '1' . $t . 'Yes', '', '',
+        '4 Page: Technical (PGID 104)', '',
+        '(q_11 - Type 911)', 'v_167' . $t . 'v_167' . $t . 'varchar' . $t . 'IsSaved', '',
+        '(q_12 - Type 111)', 'v_3' . $t . 'v_3' . $t . 'int' . $t . 'Welcome page', '');
+    return implode("\n", $lines) . "\n";
+}
+
+/** The plan of vreg_fixture() for a pinned year. */
+function vreg_fixture_plan(int $year = 2012): array
+{
+    return vreg_plan(vreg_parse(vreg_fixture()), $year);
+}
+
+/** The questions of a plan by import key. */
+function vreg_by_key(array $plan): array
+{
+    $by = [];
+    foreach ($plan['pages'] as $page) {
+        foreach ($page['questions'] as $q) {
+            $by[$q['import_key']] = $q;
+        }
+    }
+    return $by;
+}
+
+test('vreg_parse: the four line shapes, and nothing guessed', function (): void {
+    $p = vreg_parse(vreg_fixture());
+    same('Test Registry', $p['title'], 'the title is the first line');
+    same(['Container', 'Country', 'Adults', 'Legal', 'Technical'], array_column($p['pages'], 'title'), 'pages in order');
+    same([100, 101, 102, 103, 104], array_column($p['pages'], 'pgid'), 'page ids');
+    same(0, count($p['pages'][0]['questions']), 'a container page has no questions');
+    $country = $p['pages'][1]['questions'][0];
+    same([131, 'Country'], [$country['type'], $country['text']], 'type and text of a question');
+    same(['99', '0', '1'], array_slice(array_column($country['variables'][0]['options'], 'code'), 0, 3), 'options as written, placeholders included');
+    same('int', $country['variables'][0]['datatype'], 'the data type');
+    same('', $p['pages'][2]['questions'][1]['text'], 'a question may have no text');
+    throws(RuntimeException::class, fn () => vreg_parse("T\n1 Page: A (PGID 1)\n\nnot a codebook line\n"), 'an unplaceable line');
+    throws(RuntimeException::class, fn () => vreg_parse("T\n1 Page: A (PGID 1)\n\n\t\t1\tYes\n"), 'an option outside a variable');
+    throws(RuntimeException::class, fn () => vreg_parse("T\nv_1\tv_1\tint\tx\n"), 'a variable outside a question');
+    throws(RuntimeException::class, fn () => vreg_parse("T\n"), 'no page at all');
+    try {
+        vreg_parse("T\n1 Page: A (PGID 1)\n\nbad line\n");
+    } catch (RuntimeException $e) {
+        ok(str_contains($e->getMessage(), 'Line 4'), 'the message names the line: ' . $e->getMessage());
+    }
+});
+
+test('vreg_plan: mapping, reshaping, exclusions, placeholders, years, prompts', function (): void {
+    $plan = vreg_fixture_plan(2012);
+    $by = vreg_by_key($plan);
+    same(['pg101', 'pg102', 'pg103'], array_column($plan['pages'], 'import_key'), 'container and technical pages have no questions and are skipped');
+    foreach (['v_2', 'v_3', 'v_167'] as $gone) {
+        ok(!isset($by[$gone]), "$gone is excluded");
+    }
+    same(3, count($plan['excluded']), 'three exclusions reported');
+    // single choice, placeholders out, dropdown above 12 options
+    same('single_choice', $by['v_1']['type'], 'type 131 is a single choice');
+    same(13, count($by['v_1']['options']), 'the blank and the dashes row are dropped');
+    same(['1', 'Country 1'], [$by['v_1']['options'][0]['key'], $by['v_1']['options'][0]['label']], 'the source code is the key');
+    same(true, $by['v_1']['dropdown'], '13 options: a dropdown');
+    same(false, $by['v_50']['dropdown'], '2 options: radio buttons');
+    // years
+    same(['2008', '2009', '2010', '2011', '2012'], array_column($by['v_14']['options'], 'key'), 'the birth years run up to the pinned year');
+    same('2012', $by['v_14']['options'][4]['label'], 'label = year');
+    same(3, count(vreg_fixture_plan(2010)['pages'][1]['questions'][0]['options']), 'a year already covered adds nothing');
+    // text types
+    same(['line', 'line', 'email', 'text'], [$by['v_20']['type'], $by['v_21']['type'], $by['v_22']['type'], $by['v_23']['type']], 'integer-checked text is a line, e-mail an email, blob a text');
+    same('Your e-mail', $by['v_22']['prompt'], 'the question text is the prompt');
+    ok($by['v_20']['prompt'] !== $by['v_21']['prompt'], 'equal prompts on one page are told apart: ' . $by['v_20']['prompt'] . ' / ' . $by['v_21']['prompt']);
+    // checkbox blocks
+    same('multiselect', $by['q_8']['type'], 'a checkbox block is one multiselect');
+    same([['key' => 'v_30', 'label' => 'Diabetes'], ['key' => 'v_31', 'label' => 'Asthma']], $by['q_8']['options'], 'one option per checkbox');
+    same('line', $by['v_32']['type'], 'a text variable in a block stays a line question');
+    same('Participation and contact consents', $by['q_499972']['prompt'], 'a block without text gets the importer prompt');
+    // mandatory consents
+    foreach (['v_60', 'v_61'] as $k) {
+        same([true, 'single_choice', [['key' => '1', 'label' => 'Yes']]], [$by[$k]['required'], $by[$k]['type'], $by[$k]['options']], "$k: a required single-option question");
+    }
+    same(true, $by['v_66']['required'], 'the custodian declaration is required');
+    same(['Scale – Fever', 'Scale – Cough'], [$by['v_50']['prompt'], $by['v_51']['prompt']], 'compound: text – label, trailing sub-question number stripped');
+    $required = array_keys(array_filter($by, static fn (array $q): bool => $q['required']));
+    same(['v_60', 'v_61', 'v_66'], $required, 'nothing else is required');
+    $c = vreg_counts($plan);
+    same([3, 14], [$c['pages'], $c['questions']], 'pages and questions');
+    same(4, $c['multiselect_options'], 'multiselect options: 2 + 2');
+    // loud failures
+    throws(RuntimeException::class, fn () => vreg_plan(vreg_parse(str_replace('Type 911', 'Type 999', vreg_fixture())), 2012), 'an unknown question type');
+    throws(RuntimeException::class, fn () => vreg_plan(vreg_parse(str_replace("I am the custodian\n\t\t1\tYes", 'I am the custodian', vreg_fixture())), 2012), 'a choice without options that is not excluded');
+    throws(RuntimeException::class, fn () => vreg_plan(vreg_parse(str_replace("\t\t2009\t2009", "\t\t2011\t2011", vreg_fixture())), 2012), 'a year list with a gap');
+});
+
+/** A one-page codebook from the lines of its questions (tab separated). */
+function vreg_mini(string ...$blocks): string
+{
+    return "T\n1 Page: P (PGID 1)\n\n" . implode("\n\n", $blocks) . "\n";
+}
+
+test('vreg_plan: edges (12 or 13 options, a hidden variable of any id, equal prompts with different labels), line length', function (): void {
+    $options = static function (int $n): string {
+        $s = '';
+        for ($i = 1; $i <= $n; $i++) {
+            $s .= "\n\t\t$i\tOption $i";
+        }
+        return $s;
+    };
+    $dropdown = static fn (int $n): bool => vreg_plan(vreg_parse(vreg_mini("(q_1 - Type 111)\nv_5\tv_5\tint\tPick" . $options($n))), 2026)['pages'][0]['questions'][0]['dropdown'];
+    same([false, true], [$dropdown(12), $dropdown(13)], 'exactly 12 options: radio buttons; 13: dropdown');
+    $plan = vreg_plan(vreg_parse(vreg_mini("(q_2 - Type 911)\nv_999\tv_999\tvarchar\tSomething saved", "(q_3 - Type 111)\nv_6\tv_6\tint\tKept\n\t\t1\tYes")), 2026);
+    same(['v_6'], array_keys(vreg_by_key($plan)), 'a type 911 variable is excluded whatever its id');
+    $plan = vreg_plan(vreg_parse(vreg_mini("Same text (q_4 - Type 141)\nv_7\tv_7\tvarchar\tFirst\nSame text (q_5 - Type 141)\nv_8\tv_8\tvarchar\tSecond")), 2026);
+    same(['Same text – First', 'Same text – Second'], array_column($plan['pages'][0]['questions'], 'prompt'), 'equal prompts are told apart by the source label first');
+    same(1, vreg_survey_line_ok(255) && !vreg_survey_line_ok(256) ? 1 : 0, 'a line of 255 characters is accepted, 256 refused (the literal limit)');
+});
+
+/** Is a line answer of this many characters accepted? */
+function vreg_survey_line_ok(int $length): bool
+{
+    return survey_validate_answers([unit_question(1, 'line')], ['1' => str_repeat('a', $length)])['errors'] === [];
+}

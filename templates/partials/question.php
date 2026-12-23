@@ -20,7 +20,7 @@ $qfPrompt = e($q['prompt']) . ($q['required'] ? ' <span class="text-danger" aria
                 <div class="mb-4">
 <?php if ($qfChoice): ?>
                     <fieldset<?= $qfError !== null ? ' aria-describedby="' . $qfId . '-error"' : '' ?>>
-                        <legend class="form-label fw-semibold fs-6 mb-2"><?= $qfPrompt ?></legend>
+                        <legend class="form-label fw-semibold fs-6 mb-2" id="<?= $qfId ?>-legend"><?= $qfPrompt ?></legend>
 <?php require __DIR__ . '/question-' . str_replace('_', '-', $q['type']) . '.php'; ?>
                     </fieldset>
 <?php else: ?>

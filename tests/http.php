@@ -1563,6 +1563,44 @@ test('HTTP: create a survey: mode required, identified cannot be public, draft w
     ok($other['slug'] !== $survey['slug'], 'slugs differ');
 });
 
+test('HTTP: a line question is a one-line field that keeps a leading zero; a dropdown is a select that posts the option key; the admin switches it', function (): void {
+    [$jar, $adminId] = http_admin_session('sv-line@example.org');
+    $id = Surveys::create('en', 'Line and dropdown', 'anonymous', true, $adminId);
+    $page = SurveyPages::firstId($id);
+    $line = Questions::create($id, 1, true, 'line', $page);
+    Questions::savePrompt($line, 'en', 'Postcode');
+    $choice = Questions::create($id, 2, true, 'single_choice', $page, true);
+    Questions::savePrompt($choice, 'en', 'Country');
+    foreach (['de' => 'Germany', 'fr' => 'France'] as $key => $label) {
+        QuestionOptions::saveLabel((int) QuestionOptions::add($choice, $key, 1), 'en', $label);
+    }
+    Surveys::setStatus($id, 'open');
+    $public = '/en/survey/' . Surveys::find($id)['slug'];
+    $anon = [];
+    $html = http_request('GET', $public . '?start=1', [], $anon)['body'];
+    ok(preg_match('/<input[^>]*type="text"[^>]*name="q\[' . $line . '\]"/', $html) === 1 && !str_contains($html, '<textarea'), 'line: a single-line input, no textarea');
+    ok(str_contains($html, '<select class="form-select"') && str_contains($html, '<option value="de"') && !str_contains($html, 'type="radio"'), 'dropdown: a select with the option keys, no radio buttons');
+    ok(str_contains($html, '<option value="" selected>'), 'it starts on an empty "choose" option');
+    ok(str_contains($html, 'aria-labelledby=') && str_contains($html, '-legend"'), 'the select is labelled by the question text');
+    $post = static fn (array $q): array => http_request('POST', $public, (http_hidden($html, '_form') !== '' ? ['_form' => http_hidden($html, '_form')] : ['_csrf' => http_csrf($html)]) + ['_end' => '1', 'q' => $q], $anon);
+    same(422, $post([$line => '01067', $choice => ''])['status'], 'a required dropdown left on "choose": refused');
+    same(422, $post([$line => '01067', $choice => 'xx'])['status'], 'an option that does not exist: refused');
+    same(303, $post([$line => '01067', $choice => 'fr'])['status'], 'accepted');
+    $row = db()->query('SELECT question_id, value FROM answers a JOIN responses r ON r.id = a.response_id WHERE r.survey_id = ' . $id . ' ORDER BY question_id')->fetchAll();
+    same(['01067', 'fr'], array_column($row, 'value'), 'the postcode keeps its zero; the dropdown stores the key');
+    // admin: the checkbox is there for a single choice only, and saving it persists
+    $edit = http_request('GET', '/en/admin/survey-edit?id=' . $id . '&edit=' . $choice, [], $jar)['body'];
+    same(1, substr_count($edit, 'name="q_dropdown"'), 'one dropdown checkbox: for the single choice, not for the line');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $choice, 'q_prompt' => 'Country', 'q_required' => '1', '_end' => '1'])), 'saved without the box');
+    same(false, array_column(Questions::listForSurvey($id), null, 'id')[$choice]['as_dropdown'], 'switched off');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $choice, 'q_prompt' => 'Country', 'q_required' => '1', 'q_dropdown' => '1', '_end' => '1'])), 'saved with the box, although the survey has answers');
+    same(true, array_column(Questions::listForSurvey($id), null, 'id')[$choice]['as_dropdown'], 'switched on');
+    $anon2 = [];
+    $radios = http_request('GET', $public . '?start=1', [], $anon2)['body'];
+    ok(str_contains($radios, '<select'), 'shown as a dropdown again');
+    ok(http_survey_ok(http_survey_post($jar, $id, ['action' => 'save_question', 'question_id' => (string) $line, 'q_prompt' => 'Postcode', 'q_required' => '1', 'q_dropdown' => '1', '_end' => '1'])), 'a dropdown flag sent for a line question is ignored');
+    same(false, array_column(Questions::listForSurvey($id), null, 'id')[$line]['as_dropdown'], 'and not stored');
+});
 test('HTTP: survey edit: CSRF on every POST, translations, questions, status rules', function (): void {
     [$jar] = http_admin_session('sv-edit@example.org');
     $survey = http_survey_create($jar, 'Edit me', 'anonymous', false);

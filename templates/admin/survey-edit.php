@@ -322,6 +322,13 @@ $pageHeading = static function (array $p, int $index) use ($locale, $default): s
 <?php endif; ?>
                         <label class="form-check-label" for="required-<?= $qid ?>"><?= t('survey.required') ?></label>
                     </div>
+<?php if ($q['type'] === 'single_choice'): ?>
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" id="dropdown-<?= $qid ?>" name="q_dropdown" value="1"<?= ($typedQuestion !== null && ($typedQuestion['question_id'] ?? null) === $qid ? !empty($typedQuestion['dropdown']) : $q['as_dropdown']) ? ' checked' : '' ?> aria-describedby="dropdown-hint-<?= $qid ?>">
+                        <label class="form-check-label" for="dropdown-<?= $qid ?>"><?= t('survey.as_dropdown') ?></label>
+                        <div class="form-text" id="dropdown-hint-<?= $qid ?>"><?= t('survey.as_dropdown_hint') ?></div>
+                    </div>
+<?php endif; ?>
                     <?php /* Last field of the form: if PHP cut the request off (max_input_vars), this is what is missing. */ ?>
                     <input type="hidden" name="_end" value="1">
                     <button class="btn btn-sm btn-primary" type="submit"><?= t('members.save') ?></button>

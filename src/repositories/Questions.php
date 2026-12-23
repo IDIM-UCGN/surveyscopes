@@ -8,28 +8,30 @@ final class AnswersLockedException extends RuntimeException
 }
 
 /**
- * Questions of a survey, the page each is on, and their prompts per locale. Types: text, email,
- * integer, single_choice and multiselect (the last two have options, see QuestionOptions). A
+ * Questions of a survey, the page each is on, and their prompts per locale. Types: text, email, line
+ * (one line of text), integer, single_choice and multiselect (the last two have options, see QuestionOptions). A
  * question that has answers cannot be deleted, so no answer data is ever lost by editing a survey.
  */
 final class Questions
 {
-    public const TYPES = ['text', 'email', 'integer', 'single_choice', 'multiselect'];
+    public const TYPES = ['text', 'email', 'integer', 'single_choice', 'multiselect', 'line'];
     /** The types that have options. */
     public const CHOICE_TYPES = ['single_choice', 'multiselect'];
 
     /** Characters; the prompt column is VARCHAR(1000). */
     public const PROMPT_MAX = 1000;
     public const POSITION_MAX = 9999;
+    /** The key the import tool gives a question (migration 0013): letters, digits, '_', '.', '-'; at most 40. */
+    public const IMPORT_KEY_PATTERN = '/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,39}\z/';
 
     /**
      * The questions of a survey in order (page, then position; or of one page only): ['id', 'page_id',
-     * 'position', 'type', 'required', 'answer_count', 'prompts' => ['de' => '…', 'en' => '…'],
+     * 'position', 'type', 'required', 'as_dropdown', 'import_key', 'answer_count', 'prompts' => ['de' => '…', 'en' => '…'],
      * 'options' => list from QuestionOptions::listForQuestion() (empty unless a choice question)].
      */
     public static function listForSurvey(int $surveyId, ?int $pageId = null): array
     {
-        $stmt = db()->prepare('SELECT q.id, q.page_id, q.position, q.type, q.required,
+        $stmt = db()->prepare('SELECT q.id, q.page_id, q.position, q.type, q.required, q.as_dropdown, q.import_key,
                 (SELECT COUNT(*) FROM answers a WHERE a.question_id = q.id) AS answer_count
             FROM questions q JOIN survey_pages p ON p.id = q.page_id
             WHERE q.survey_id = ?' . ($pageId !== null ? ' AND q.page_id = ?' : '') . '
@@ -43,6 +45,8 @@ final class Questions
                 'position' => (int) $row['position'],
                 'type' => (string) $row['type'],
                 'required' => (int) $row['required'] === 1,
+                'as_dropdown' => (int) $row['as_dropdown'] === 1,
+                'import_key' => $row['import_key'] === null ? null : (string) $row['import_key'],
                 'answer_count' => (int) $row['answer_count'],
                 'prompts' => [],
                 'options' => [],
@@ -93,23 +97,48 @@ final class Questions
     /**
      * Add a question (no prompt yet; see savePrompt()) at the end of the page, or of the first page if
      * none is given; returns its id. $type is one of TYPES (anything else throws); the page must
-     * belong to the survey.
+     * belong to the survey. $asDropdown (a single_choice question shown as a <select>) is only for single_choice;
+     * $importKey (IMPORT_KEY_PATTERN, unique in the survey) is for the import tool.
      */
-    public static function create(int $surveyId, int $position, bool $required, string $type = 'text', ?int $pageId = null): int
+    public static function create(int $surveyId, int $position, bool $required, string $type = 'text', ?int $pageId = null, bool $asDropdown = false, ?string $importKey = null): int
     {
         if (!in_array($type, self::TYPES, true)) {
             throw new InvalidArgumentException('Unknown question type.');
+        }
+        if ($asDropdown && $type !== 'single_choice') {
+            throw new InvalidArgumentException('Only a single_choice question can be shown as a dropdown.');
+        }
+        if ($importKey !== null && preg_match(self::IMPORT_KEY_PATTERN, $importKey) !== 1) {
+            throw new InvalidArgumentException('Not a valid import key.');
         }
         $pageId ??= SurveyPages::firstId($surveyId);
         if (SurveyPages::find($pageId, $surveyId) === null) {
             throw new InvalidArgumentException('The page does not belong to the survey.');
         }
         $now = db_now();
-        db()->prepare('INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$surveyId, $pageId, max(0, min(self::POSITION_MAX, $position)), $type, $required ? 1 : 0, $now, $now]);
+        db()->prepare('INSERT INTO questions (survey_id, page_id, position, type, required, as_dropdown, import_key, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$surveyId, $pageId, max(0, min(self::POSITION_MAX, $position)), $type, $required ? 1 : 0, $asDropdown ? 1 : 0, $importKey, $now, $now]);
         return (int) db()->lastInsertId();
     }
+
+    /**
+     * Show a single_choice question as a dropdown (or as radio buttons again). Presentation only: it changes no answer
+     * and no condition, so it is allowed for a question with answers. False if the question is not a single_choice
+     * question of the survey.
+     */
+    public static function setDropdown(int $id, int $surveyId, bool $asDropdown): bool
+    {
+        $stmt = db()->prepare('SELECT type FROM questions WHERE id = ? AND survey_id = ?');
+        $stmt->execute([$id, $surveyId]);
+        if ($stmt->fetchColumn() !== 'single_choice') {
+            return false;
+        }
+        db()->prepare('UPDATE questions SET as_dropdown = ?, updated_at = ? WHERE id = ? AND survey_id = ?')
+            ->execute([$asDropdown ? 1 : 0, db_now(), $id, $surveyId]);
+        return true;
+    }
+
     /** Whether at least one answer has been recorded for the question (the same check as delete() and answer_count). */
     public static function hasAnswers(int $questionId): bool
     {
