@@ -83,6 +83,12 @@ final class SurveyPages
         return (int) db()->lastInsertId();
     }
 
+    /** Set the import key of a page (import tool only). */
+    public static function setImportKey(int $pageId, ?string $importKey): void
+    {
+        db()->prepare('UPDATE survey_pages SET import_key = ? WHERE id = ?')->execute([$importKey, $pageId]);
+    }
+
     /** Create or replace the title (and optional intro) in one locale; $title cleaned and not empty. */
     public static function saveTranslation(int $pageId, string $locale, string $title, ?string $intro): void
     {

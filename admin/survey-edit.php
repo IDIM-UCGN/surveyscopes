@@ -309,7 +309,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $self = $urlFor('questions', $q['id'], null, '#q-' . $q['id']);
         $rawPrompt = $field('q_prompt');
         $required = $field('q_required') === '1';
-        $typed = ['locale' => $locale, 'question_id' => $q['id'], 'prompt' => mb_substr($rawPrompt, 0, Questions::PROMPT_MAX + 50, 'UTF-8'), 'required' => $required];
+        $asDropdown = $field('q_dropdown') === '1';
+        $typed = ['locale' => $locale, 'question_id' => $q['id'], 'dropdown' => $asDropdown, 'prompt' => mb_substr($rawPrompt, 0, Questions::PROMPT_MAX + 50, 'UTF-8'), 'required' => $required];
         try {
             $clean = survey_clean_line($rawPrompt, Questions::PROMPT_MAX);
         } catch (InvalidArgumentException) {
@@ -321,6 +322,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         db()->beginTransaction();
         try {
             Questions::setRequired($q['id'], $id, $required);
+            if ($q['type'] === 'single_choice') { // presentation only: allowed for a question with answers too
+                Questions::setDropdown($q['id'], $id, $asDropdown);
+            }
             $clean === null ? Questions::deletePrompt($q['id'], $locale) : Questions::savePrompt($q['id'], $locale, $clean);
             db()->commit();
         } catch (Throwable $e) {

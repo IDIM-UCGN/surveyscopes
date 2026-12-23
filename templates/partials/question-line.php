@@ -1,0 +1,2 @@
+<?php /* One line of text (a name, a postcode, any short identifier). Variables: see question.php. */ ?>
+                    <input class="form-control<?= $qfError !== null ? ' is-invalid' : '' ?>" type="text" id="<?= $qfId ?>" name="q[<?= (int) $q['id'] ?>]" value="<?= e((string) $qfValue) ?>" maxlength="<?= SS_LINE_ANSWER_MAX ?>" autocomplete="off"<?= $qfNative ? ' required' : '' ?><?= $qfError !== null ? ' aria-invalid="true" aria-describedby="' . $qfId . '-error"' : '' ?>>

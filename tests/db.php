@@ -1091,6 +1091,17 @@ function survey_test_owner(string $email = 'survey-owner@example.org'): int
 }
 
 /** A survey with n text questions (prompts in the default locale), opened. Returns [survey id, [question ids]]. */
+/** Run the statements of one migration file again (as the migration runner does, "already applied" errors tolerated). */
+function db_rerun_migration(string $file): void
+{
+    $sql = (string) preg_replace('/^\s*--.*$/m', '', (string) file_get_contents(SS_ROOT . '/src/migrations/' . $file));
+    foreach (preg_split('/;\s*$/m', $sql) as $statement) {
+        if (trim($statement) !== '') {
+            migration_exec(db(), 'rerun-test', $statement);
+        }
+    }
+}
+
 function survey_test_open(string $mode = 'anonymous', bool $public = true, int $questions = 1, string $locale = 'en'): array
 {
     $id = Surveys::create($locale, 'Test survey', $mode, $public, survey_test_owner());
@@ -1164,9 +1175,9 @@ test('migration 0006: the question type check can be widened like 0004 did (DROP
     $pid = SurveyPages::firstId($sid);
     db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid, $pid]);
     db()->exec("DELETE FROM questions WHERE type = 'choice'");
-    // back to what migration 0009 made of it
+    // back to what migrations 0009 and 0013 made of it
     db()->exec('ALTER TABLE questions DROP CONSTRAINT chk_questions_type');
-    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text', 'email', 'integer', 'single_choice', 'multiselect'))");
+    db()->exec("ALTER TABLE questions ADD CONSTRAINT chk_questions_type CHECK (type IN ('text', 'email', 'integer', 'single_choice', 'multiselect', 'line'))");
     throws(PDOException::class, fn () => db()->prepare("INSERT INTO questions (survey_id, page_id, position, type, required, created_at, updated_at) VALUES (?, ?, 9, 'choice', 0, NOW(), NOW())")->execute([$sid, $pid]), 'restored');
     Surveys::deleteWithoutResponses($sid);
 });
@@ -1797,6 +1808,7 @@ test('migration 0009: the backfill gives every survey a page and every question 
         }
     };
     $run();
+    db_rerun_migration('0013_line_type_dropdown_import_keys.sql'); // 0009 sets the question type check as it was then
     same($recordedBefore, Responses::find($legacyResponse), 'the recorded response reads back exactly as before the migration (answers, locale, status, date, identity)');
     $legacyPages = SurveyPages::listForSurvey($legacy);
     same(1, count($legacyPages), 'the legacy survey got exactly one page');
@@ -1816,6 +1828,7 @@ test('migration 0009: the backfill gives every survey a page and every question 
     same(1, Responses::count($legacy), 'the survey still has its response');
     same(false, Questions::delete($legacyQuestions[0], $legacy), 'an answered question is still protected');
     $run();
+    db_rerun_migration('0013_line_type_dropdown_import_keys.sql');
     same($recordedBefore, Responses::find($legacyResponse), 'and after a second run');
     same($before + 1, (int) db()->query('SELECT COUNT(*) FROM survey_pages')->fetchColumn(), 'a second run adds no page');
     $questionPage = db()->prepare('SELECT page_id FROM questions WHERE id = ?');
@@ -2661,4 +2674,117 @@ test('SurveyDrafts: only the hash is stored; a draft is found only for its surve
     db()->exec('DELETE FROM users WHERE id = ' . $uid);
     same(0, (int) db()->query('SELECT COUNT(*) FROM survey_drafts WHERE user_id = ' . $uid)->fetchColumn(), 'deleting the user removes their drafts');
     Surveys::deleteWithoutResponses($s['survey']);
+});
+
+// ---- migration 0013 (line, as_dropdown, import_key) and the V-reg import ------------------------------------------
+
+test('migration 0013: line type, dropdown only for single choice, import key unique per survey', function (): void {
+    $owner = survey_test_owner();
+    $a = Surveys::create('en', 'Keys A', 'anonymous', false, $owner);
+    $b = Surveys::create('en', 'Keys B', 'anonymous', false, $owner);
+    $line = Questions::create($a, 1, false, 'line', null, false, 'v_1');
+    same('line', Questions::find($line, $a)['type'], 'a line question can be stored');
+    $choice = Questions::create($a, 2, false, 'single_choice', null, true, 'v_2');
+    $rows = array_column(Questions::listForSurvey($a), null, 'id');
+    same([false, 'v_1'], [$rows[$line]['as_dropdown'], $rows[$line]['import_key']], 'defaults and the key are read back');
+    same([true, 'v_2'], [$rows[$choice]['as_dropdown'], $rows[$choice]['import_key']], 'the dropdown flag is read back');
+    throws(InvalidArgumentException::class, fn () => Questions::create($a, 3, false, 'text', null, true), 'a dropdown flag on a text question is refused by the code');
+    throws(InvalidArgumentException::class, fn () => Questions::create($a, 3, false, 'text', null, false, 'bad key!'), 'an invalid import key');
+    throws(PDOException::class, fn () => Questions::create($a, 3, false, 'text', null, false, 'v_1'), 'the same key twice in one survey');
+    Questions::create($b, 1, false, 'text', null, false, 'v_1');
+    ok(true, 'the same key in another survey is fine');
+    Questions::create($a, 3, false, 'text');
+    Questions::create($a, 4, false, 'text');
+    same(4, count(Questions::listForSurvey($a)), 'questions without a key do not collide (NULL)');
+    // the database refuses what the code would refuse
+    $text = Questions::create($a, 5, false, 'text');
+    foreach (['UPDATE questions SET as_dropdown = 1 WHERE id = ' . $text, 'UPDATE questions SET as_dropdown = 2 WHERE id = ' . $choice] as $sql) {
+        throws(PDOException::class, fn () => db()->exec($sql), 'CHECK: ' . $sql);
+    }
+    // setDropdown: only for a single choice of that survey; allowed with answers
+    same(false, Questions::setDropdown($text, $a, true), 'not for a text question');
+    same(false, Questions::setDropdown($choice, $b, false), 'not for another survey');
+    same(true, Questions::setDropdown($choice, $a, false), 'switched off');
+    same(false, Questions::listForSurvey($a)[1]['as_dropdown'], 'stored');
+    QuestionOptions::saveLabel((int) QuestionOptions::add($choice, 'x', 1), 'en', 'X');
+    Surveys::setStatus($a, 'open');
+    same(true, Questions::setDropdown($choice, $a, true), 'presentation only: still possible once the survey is open');
+    Surveys::setStatus($a, 'draft');
+    Surveys::deleteWithoutResponses($a);
+    Surveys::deleteWithoutResponses($b);
+});
+
+test('migration 0013: running it again changes nothing', function (): void {
+    $before = db()->query("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'questions' ORDER BY ordinal_position")->fetchAll(PDO::FETCH_COLUMN);
+    db_rerun_migration('0013_line_type_dropdown_import_keys.sql');
+    $after = db()->query("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'questions' ORDER BY ordinal_position")->fetchAll(PDO::FETCH_COLUMN);
+    same($before, $after, 'same columns');
+    ok(in_array('as_dropdown', array_map('strtolower', $after), true) && in_array('import_key', array_map('strtolower', $after), true), 'both columns exist');
+    $owner = survey_test_owner();
+    $id = Surveys::create('en', 'Rerun', 'anonymous', false, $owner);
+    Questions::create($id, 1, false, 'line');
+    ok(true, 'the line type is still allowed');
+    Surveys::deleteWithoutResponses($id);
+});
+
+/** Count rows of a table for one survey (through its questions). */
+function vreg_db_count(string $sql, int $surveyId): int
+{
+    $stmt = db()->prepare($sql);
+    $stmt->execute([$surveyId]);
+    return (int) $stmt->fetchColumn();
+}
+
+test('vreg_create: a draft survey with pages, questions, options and labels; no rules; one transaction', function (): void {
+    $owner = survey_test_owner();
+    $plan = vreg_fixture_plan(2012);
+    $made = vreg_create($plan, 'anonymous', $owner);
+    $id = $made['id'];
+    $survey = Surveys::find($id);
+    same(['draft', 'anonymous', 'Test Registry'], [$survey['status'], $survey['answer_mode'], Surveys::translations($id)['en']['title'] ?? null], 'a draft with the title of the file');
+    same(0, (int) $survey['is_public'], 'not public');
+    $pages = db()->prepare('SELECT p.import_key, t.title FROM survey_pages p JOIN survey_page_translations t ON t.page_id = p.id AND t.locale = ? WHERE p.survey_id = ? ORDER BY p.position');
+    $pages->execute(['en', $id]);
+    same([['import_key' => 'pg101', 'title' => 'Country'], ['import_key' => 'pg102', 'title' => 'Adults'], ['import_key' => 'pg103', 'title' => 'Legal']], $pages->fetchAll(), 'pages with import keys and titles, in order');
+    $c = vreg_counts($plan);
+    same($c['questions'], count(Questions::listForSurvey($id)), 'as many questions as planned');
+    same($c['options'], vreg_db_count('SELECT COUNT(*) FROM question_options o JOIN questions q ON q.id = o.question_id WHERE q.survey_id = ?', $id), 'as many options as planned');
+    same($c['options'], vreg_db_count("SELECT COUNT(*) FROM option_translations t JOIN question_options o ON o.id = t.option_id JOIN questions q ON q.id = o.question_id WHERE q.survey_id = ? AND t.locale = 'en' AND t.label <> ''", $id), 'every option has its label');
+    same($c['questions'], vreg_db_count("SELECT COUNT(*) FROM question_translations t JOIN questions q ON q.id = t.question_id WHERE q.survey_id = ? AND t.locale = 'en' AND t.prompt <> ''", $id), 'every question has its prompt');
+    same($c['dropdowns'], vreg_db_count('SELECT COUNT(*) FROM questions WHERE survey_id = ? AND as_dropdown = 1', $id), 'dropdown questions');
+    same($c['required'], vreg_db_count('SELECT COUNT(*) FROM questions WHERE survey_id = ? AND required = 1', $id), 'required questions');
+    same(0, vreg_db_count('SELECT COUNT(*) FROM survey_rules WHERE survey_id = ?', $id), 'no rules');
+    same($c['questions'], vreg_db_count('SELECT COUNT(DISTINCT import_key) FROM questions WHERE survey_id = ? AND import_key IS NOT NULL', $id), 'every question has its own import key');
+    // a second import is a second survey, and the same keys do not collide
+    $again = vreg_create($plan, 'identified', $owner);
+    ok($again['id'] !== $id, 'a new survey each time');
+    same('identified', Surveys::find($again['id'])['answer_mode'], 'the chosen mode');
+    // all or nothing: a plan that fails halfway leaves nothing behind
+    $broken = $plan;
+    $broken['pages'][1]['questions'][1]['import_key'] = $broken['pages'][1]['questions'][0]['import_key'];
+    $before = (int) db()->query('SELECT COUNT(*) FROM surveys')->fetchColumn();
+    throws(PDOException::class, fn () => vreg_create($broken, 'anonymous', $owner), 'a duplicate key fails');
+    same($before, (int) db()->query('SELECT COUNT(*) FROM surveys')->fetchColumn(), 'and rolled back: no half-built survey');
+    ok(!db()->inTransaction(), 'no transaction left open');
+    Surveys::deleteWithoutResponses($id);
+    Surveys::deleteWithoutResponses($again['id']);
+});
+
+test('vreg import of the real codebook: the inventory (skipped when the file is not there; it is never committed)', function (): void {
+    $file = getenv('SS_VREG_CODEBOOK') ?: dirname(__DIR__, 2) . '/references/codebook_project_10567_2026_12_10.csv';
+    if (!is_file($file)) {
+        ok(true, 'skipped: no codebook');
+        return;
+    }
+    $plan = vreg_plan(vreg_parse((string) file_get_contents($file)), 2026);
+    $c = vreg_counts($plan);
+    same([13, 161, 64, 6, 0], [$c['pages'], $c['questions'], $c['multiselect_options'], $c['type_multiselect'], $c['type_integer']], 'pages, questions, multiselect options, multiselects, no integer');
+    same(224, $plan['stats']['source_variables'], 'variables in the source');
+    same(5, $plan['stats']['excluded_variables'], 'excluded');
+    same(64, $plan['stats']['folded_checkbox_variables'], 'checkbox variables folded');
+    $made = vreg_create($plan, 'anonymous', survey_test_owner());
+    same(161, count(Questions::listForSurvey($made['id'])), 'stored: 161 questions');
+    same(0, vreg_db_count('SELECT COUNT(*) FROM survey_rules WHERE survey_id = ?', $made['id']), 'no rules');
+    same('draft', Surveys::find($made['id'])['status'], 'a draft');
+    Surveys::deleteWithoutResponses($made['id']);
 });

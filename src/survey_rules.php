@@ -13,13 +13,14 @@ declare(strict_types=1);
  * satisfied (OR).
  */
 
-/** The operators of each question type of a source question. text and email: only whether it was answered. */
+/** The operators of each question type of a source question. text, email and line: only whether it was answered. */
 const SS_RULE_OPERATORS = [
     'single_choice' => ['equals', 'not_equals', 'answered', 'not_answered'],
     'multiselect' => ['includes', 'not_includes', 'answered', 'not_answered'],
     'integer' => ['equals', 'not_equals', 'gt', 'gte', 'lt', 'lte', 'answered', 'not_answered'],
     'text' => ['answered', 'not_answered'],
     'email' => ['answered', 'not_answered'],
+    'line' => ['answered', 'not_answered'],
 ];
 /** The operators that have no value. */
 const SS_RULE_OPERATORS_WITHOUT_VALUE = ['answered', 'not_answered'];

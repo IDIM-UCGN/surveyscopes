@@ -10,16 +10,19 @@ declare(strict_types=1);
 
 /** An e-mail answer is at most this long (the longest address SMTP allows). */
 const SS_EMAIL_ANSWER_MAX = 254;
+/** A line answer (one line of text: a name, a postcode, any short identifier) is at most this many characters. */
+const SS_LINE_ANSWER_MAX = 255;
 /** An integer answer has at most this many digits (fits PHP's int on 64 bit). */
 const SS_INTEGER_ANSWER_DIGITS = 15;
 
 /**
- * Validate the answers of one submission.
+ * Validate the answers of one submission. A 'line' answer is one line of text kept as typed (inner white space
+ * made single): never read as a number, so "01067" stays "01067".
  *
  * @param list<array> $questions the questions to check (only these are looked at; unknown field names are ignored)
  * @param array $given the submitted q[] array: question id => string (multiselect: list of strings)
  * @return array{answers: array<int, string|list<string>>, values: array<int, string|list<string>>, errors: array<int, string>}
- *   answers: question id => what to store, only answered questions. text, email, integer and single_choice give a string
+ *   answers: question id => what to store, only answered questions. text, email, line, integer and single_choice give a string
  *     (single_choice: the option key); multiselect gives the list of chosen option keys, in the order of the options.
  *   values: what to show again in the form (as typed, cut to a safe length).
  *   errors: question id => message key ('survey.required_missing', 'survey.invalid_answer', 'survey.invalid_email',
@@ -54,6 +57,8 @@ function survey_validate_answers(array $questions, array $given): array
             try {
                 if ($type === 'text') {
                     $answer = survey_clean_text($text, SS_ANSWER_MAX);
+                } elseif ($type === 'line') {
+                    $answer = survey_clean_line($text, SS_LINE_ANSWER_MAX); // too long or not UTF-8: survey.invalid_answer below
                 } elseif ($type === 'email') {
                     try {
                         $answer = survey_clean_line($text, SS_EMAIL_ANSWER_MAX);
